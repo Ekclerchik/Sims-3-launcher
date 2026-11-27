@@ -1,0 +1,15 @@
+@echo off
+cd /d "%~dp0"
+C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe /nologo /target:winexe /out:TS3FixLauncher.exe /resource:resources\Sims3SettingsSetter.asi,TS3Fix.Sims3SettingsSetter.asi /resource:resources\wininet.dll,TS3Fix.wininet.dll /resource:resources\d3d9.dll,TS3Fix.d3d9.dll /resource:resources\ld_SmoothPatch.package,TS3Fix.ld_SmoothPatch.package /resource:resources\tiny-ui-fix-for-ts3.zip,TS3Fix.TinyUI.zip /resource:resources\s3pi.zip,TS3Fix.DBPF.zip /r:System.Windows.Forms.dll /r:System.Drawing.dll source\Launcher.cs
+if errorlevel 1 goto fail
+echo BUILD OK
+if "%~1"=="" goto gui
+start "" "%~dp0TS3FixLauncher.exe" %*
+exit /b 0
+:gui
+start "" "%~dp0TS3FixLauncher.exe"
+exit /b 0
+:fail
+echo BUILD FAILED
+pause
+exit /b 1

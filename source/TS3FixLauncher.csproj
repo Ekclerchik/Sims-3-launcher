@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <RootNamespace>TS3Fix</RootNamespace>
+    <AssemblyName>TS3FixLauncher</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableDefaultEmbeddedResourceItems>false</EnableDefaultEmbeddedResourceItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <FrameworkPathOverride>C:\Windows\Microsoft.NET\Framework\v4.0.30319</FrameworkPathOverride>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="Launcher.cs" />
+    <EmbeddedResource Include="..\resources\Sims3SettingsSetter.asi" LogicalName="TS3Fix.Sims3SettingsSetter.asi" />
+    <EmbeddedResource Include="..\resources\wininet.dll" LogicalName="TS3Fix.wininet.dll" />
+    <EmbeddedResource Include="..\resources\d3d9.dll" LogicalName="TS3Fix.d3d9.dll" />
+    <EmbeddedResource Include="..\resources\ld_SmoothPatch.package" LogicalName="TS3Fix.ld_SmoothPatch.package" />
+  </ItemGroup>
+</Project>

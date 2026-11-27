@@ -1,0 +1,17 @@
+# generated launcher files
+TS3FixLauncher.ini
+TS3FixLauncher.log
+Backups/
+TinyUIFix/
+
+# build artifacts
+source/bin/
+source/obj/
+*.pdb
+*.user
+*.suo
+.vs/
+
+# OS junk
+Thumbs.db
+desktop.ini
