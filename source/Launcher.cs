@@ -377,7 +377,7 @@ namespace TS3Fix
             switch (flavor)
             {
                 case Flavor.Steam: return "Steam";
-                case Flavor.Retail: return "розница";
+                case Flavor.Retail: return "репак";
                 case Flavor.EA: return "EA App";
                 case Flavor.EA_Old: return "EA App (старая версия)";
                 default: return "неизвестная сборка";
@@ -1290,7 +1290,7 @@ namespace TS3Fix
             switch (flavor)
             {
                 case Detector.Flavor.Steam: return "Steam";
-                case Detector.Flavor.Retail: return "розница";
+                case Detector.Flavor.Retail: return "репак";
                 case Detector.Flavor.EA: return "EA App";
                 case Detector.Flavor.EA_Old: return "EA App (старая версия)";
                 default: return "не распознана";
