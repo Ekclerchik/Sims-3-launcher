@@ -199,6 +199,6 @@ void OptimizationManager::OnSettingsRefired() {
 
 void OptimizationManager::EnsureEnabledByDefaultPatchesAreEnabled() {
     for (const auto& patch : patches) {
-        if ((!patch->EnablementLoadedFromConfig() & !patch->IsEnabled()) && patch->IsEnabledByDefault()) { patch->Install(); }
+        if (!patch->EnablementLoadedFromConfig() && !patch->IsEnabled() && patch->IsEnabledByDefault()) { patch->Install(); }
     }
 }

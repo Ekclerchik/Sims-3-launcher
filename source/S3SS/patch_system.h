@@ -73,13 +73,16 @@ inline const char* GetGameVersionName() {
 
 // Check if a version is outdated for its distribution platform
 inline bool IsVersionOutdated(GameVersion version, uint32_t timeDateStamp) {
-    return !(version <= GameVersion::EA) & (timeDateStamp < VERSION_TIMESTAMPS[static_cast<size_t>(GameVersion::EA)]);
+    return !(version <= GameVersion::EA) && (timeDateStamp < VERSION_TIMESTAMPS[static_cast<size_t>(GameVersion::EA)]);
 }
 
-// Check if current version matches a version mask
+// Check if current version matches a version mask.
+// Unknown version: let patches try their embedded byte-pattern fallback.
+// AddressInfo::Resolve() validates expected bytes, so a wrong match fails safely.
+// Unknown == 255, so shifting by it would be UB.
 inline bool IsVersionSupported(GameVersionMask mask) {
-    if (g_gameVersion == GameVersion::Unknown) { return false; }
-    return (mask & (1 << static_cast<uint8_t>(g_gameVersion))) != 0;
+    if (g_gameVersion == GameVersion::Unknown) { return true; }
+    return (mask & (1u << static_cast<uint8_t>(g_gameVersion))) != 0;
 }
 
 // Metadata for patch description and categorization

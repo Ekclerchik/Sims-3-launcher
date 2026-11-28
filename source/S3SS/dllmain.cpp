@@ -603,11 +603,10 @@ DWORD WINAPI HookThread(LPVOID lpParameter) {
                     return 0;
                 }
 
-                // Only process window messages
-                if (msg.hwnd != NULL) {
-                    TranslateMessage(&msg);
-                    DispatchMessage(&msg);
-                }
+                // Dispatch thread messages too (hwnd == NULL); PeekMessage already
+                // removed them from the queue, dropping them would break waiters.
+                TranslateMessage(&msg);
+                DispatchMessage(&msg);
             } else {
                 // Update memory monitor
                 MemoryMonitor::Get().Update();

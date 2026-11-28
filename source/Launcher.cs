@@ -6,6 +6,7 @@ using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
@@ -56,22 +57,44 @@ namespace TS3Fix
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            if (args.Length > 0 && string.Equals(args[0], "--check", StringComparison.OrdinalIgnoreCase))
+            try
             {
-                CheckMode.Run();
-                return;
+                if (args.Length > 0 && string.Equals(args[0], "--check", StringComparison.OrdinalIgnoreCase))
+                {
+                    CheckMode.Run();
+                    return;
+                }
+                if (args.Length > 0 && string.Equals(args[0], "--selftest", StringComparison.OrdinalIgnoreCase))
+                {
+                    SelfTest.Run();
+                    return;
+                }
+                Application.Run(new MainForm());
             }
-            if (args.Length > 0 && string.Equals(args[0], "--selftest", StringComparison.OrdinalIgnoreCase))
+            catch (Exception ex)
             {
-                SelfTest.Run();
-                return;
+                try { File.WriteAllText(Paths.LogFile, "Критическая ошибка лаунчера:\r\n" + ex, new UTF8Encoding(false)); }
+                catch { }
+                MessageBox.Show("Критическая ошибка лаунчера:\n" + ex.Message,
+                    "TS3FixLauncher", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
-            Application.Run(new MainForm());
         }
     }
 
     internal static class Detector
     {
+        private static bool ReadFull(FileStream fs, byte[] buffer)
+        {
+            int read = 0;
+            while (read < buffer.Length)
+            {
+                int n = fs.Read(buffer, read, buffer.Length - read);
+                if (n == 0) return false;
+                read += n;
+            }
+            return true;
+        }
+
         public static string FindGame()
         {
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -249,16 +272,24 @@ namespace TS3Fix
             if (!File.Exists(exe)) return Flavor.Unknown;
             try
             {
-                byte[] d = File.ReadAllBytes(exe);
-                if (d.Length < 0x40) return Flavor.Unknown;
-                int pe = BitConverter.ToInt32(d, 0x3C);
-                if (pe <= 0 || pe + 8 > d.Length) return Flavor.Unknown;
-                uint stamp = BitConverter.ToUInt32(d, pe + 8);
-                if (stamp == 0x52DEC247) return Flavor.Steam;
-                if (stamp == 0x52D872DA) return Flavor.Retail;
-                if (stamp == 0x6707155C) return Flavor.EA;
-                if (stamp == 0x568D4BAC) return Flavor.EA_Old;
-                return Flavor.Unknown;
+                // Read only the DOS/PE headers instead of the whole 14 MB exe:
+                // UpdateStatus() calls this several times per keystroke.
+                using (var fs = new FileStream(exe, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    byte[] dos = new byte[0x40];
+                    if (!ReadFull(fs, dos)) return Flavor.Unknown;
+                    int pe = BitConverter.ToInt32(dos, 0x3C);
+                    if (pe <= 0 || pe > fs.Length - 24) return Flavor.Unknown;
+                    byte[] nt = new byte[24];
+                    fs.Position = pe;
+                    if (!ReadFull(fs, nt)) return Flavor.Unknown;
+                    uint stamp = BitConverter.ToUInt32(nt, 8);
+                    if (stamp == 0x52DEC247) return Flavor.Steam;
+                    if (stamp == 0x52D872DA) return Flavor.Retail;
+                    if (stamp == 0x6707155C) return Flavor.EA;
+                    if (stamp == 0x568D4BAC) return Flavor.EA_Old;
+                    return Flavor.Unknown;
+                }
             }
             catch { return Flavor.Unknown; }
         }
@@ -351,6 +382,23 @@ namespace TS3Fix
 
     internal static class SelfTest
     {
+        // Minimal structural validation: TOML forbids declaring the same table twice.
+        // String-only checks in this self-test previously missed exactly that bug.
+        private static bool TomlSyntaxOk(string text)
+        {
+            var tables = new HashSet<string>(StringComparer.Ordinal);
+            string[] lines = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string raw in lines)
+            {
+                string line = raw.Trim();
+                if (line.Length < 2 || line[0] != '[' || line[line.Length - 1] != ']') continue;
+                string header = line.Substring(1, line.Length - 2).Trim();
+                if (header.StartsWith("[") || header.EndsWith("]")) continue; // [[array of tables]]
+                if (!tables.Add(header)) return false;
+            }
+            return true;
+        }
+
         public static void Run()
         {
             var sb = new StringBuilder();
@@ -383,18 +431,27 @@ namespace TS3Fix
                 cfg.UnlockFps = true;
                 cfg.Economy = true;
                 cfg.HighTick = true;
+                cfg.SmoothCamera = false;
                 Worker.Apply(cfg, s => sb.AppendLine(s));
 
                 string[] expected = { "Sims3SettingsSetter.asi", "wininet.dll", "d3d9.dll", "TS3.exe", "TS3W.exe" };
                 foreach (string f in expected)
                     sb.AppendLine("CHECK " + f + ": " + (File.Exists(Path.Combine(bin, f)) ? "OK" : "FAIL"));
                 string tomlText = File.ReadAllText(Path.Combine(user, "S3SS", "S3SS.toml"));
+                sb.AppendLine("CHECK S3SS.toml syntax: " + (TomlSyntaxOk(tomlText) ? "OK" : "FAIL"));
                 sb.AppendLine("CHECK S3SS.toml: " + (tomlText.Contains("frameRateLimit = 0.0") ? "OK (unlocked)" : "FAIL"));
                 sb.AppendLine("CHECK Options.ini: " + (File.ReadAllText(Path.Combine(user, "Options.ini")).Contains("fullscreen = 0") ? "OK" : "FAIL"));
                 sb.AppendLine("CHECK economy graphics: " + (File.ReadAllText(Path.Combine(user, "Options.ini")).Contains("texturequality = 0") ? "OK" : "FAIL"));
                 sb.AppendLine("CHECK high tick: " + (tomlText.Contains("tickRateLimit = 960.0") ? "OK" : "FAIL"));
-                sb.AppendLine("CHECK SmoothPatch package: " + (File.Exists(Path.Combine(user, "Mods", "Packages", "ld_SmoothPatch.package")) ? "OK" : "FAIL"));
-                sb.AppendLine("CHECK resource.cfg: " + (File.Exists(Path.Combine(user, "Mods", "resource.cfg")) ? "OK" : "FAIL"));
+                string smoothToml = Worker.Toml(false, false, true, true, false, false, true, true, Detector.Flavor.Steam);
+                sb.AppendLine("CHECK smooth world syntax: " + (TomlSyntaxOk(smoothToml) ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK smooth world fps cap: " + (smoothToml.Contains("frameRateLimit = 120.0") ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK smooth world tick rate: " + (smoothToml.Contains("tickRateLimit = 480.0") ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK inactive fps unlimited: " + (smoothToml.Contains("frameRateLimitInactive = -1.0") ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK faster lot loading: " + (smoothToml.Contains("objectsPerLot = 16") && smoothToml.Contains("delayMs = 4") ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK smooth world disables old caps: " + (!smoothToml.Contains("frameRateLimit = 0.0") && !smoothToml.Contains("tickRateLimit = 960.0") ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK SmoothPatch skipped with S3SS precise: " + (!File.Exists(Path.Combine(user, "Mods", "Packages", "ld_SmoothPatch.package")) ? "OK" : "FAIL"));
+
 
                 string test2 = Path.Combine(baseDir, "SelfTestUnknown");
                 string bin2 = Path.Combine(test2, "Game", "Bin");
@@ -413,8 +470,82 @@ namespace TS3Fix
                 cfg2.LaunchAfter = false;
                 Worker.Apply(cfg2, s => { });
                 string toml2 = File.ReadAllText(Path.Combine(user2, "S3SS", "S3SS.toml"));
+                sb.AppendLine("CHECK S3SS.toml unknown syntax: " + (TomlSyntaxOk(toml2) ? "OK" : "FAIL"));
                 sb.AppendLine("CHECK unknown version disables address-only patches: " + (toml2.Contains("[patches.CPUOptimization]" + Environment.NewLine + "enabled = false") ? "OK" : "FAIL"));
                 sb.AppendLine("CHECK unknown version enables pattern patches: " + (toml2.Contains("[patches.RefPackDecompressor]" + Environment.NewLine + "enabled = true") ? "OK" : "FAIL"));
+
+                // SafeMode must remove files left by previous runs; cache cleanup
+                // must happen once per crash, not once per launch on the same day.
+                string test3 = Path.Combine(baseDir, "SelfTestDisable");
+                string bin3 = Path.Combine(test3, "Game", "Bin");
+                string user3 = Path.Combine(test3, "User");
+                string pkg3 = Path.Combine(user3, "Mods", "Packages");
+                if (Directory.Exists(test3)) Directory.Delete(test3, true);
+                Directory.CreateDirectory(bin3);
+                Directory.CreateDirectory(pkg3);
+                foreach (string f in new[] { "Sims3SettingsSetter.asi", "wininet.dll", "d3d9.dll" })
+                    File.WriteAllBytes(Path.Combine(bin3, f), new byte[] { 1, 2, 3 });
+                File.WriteAllBytes(Path.Combine(pkg3, "ld_SmoothPatch.package"), new byte[] { 1, 2, 3 });
+                File.WriteAllText(Path.Combine(user3, "Options.ini"), "fullscreen = 1\n");
+                string marker = Path.Combine(user3, "TS3Fix_last_clean.txt");
+                File.WriteAllText(marker, "2020-01-01", new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(user3, "xcpt_test.txt"), "test crash\n");
+                string cache = Path.Combine(user3, "CASPartCache.package");
+                File.WriteAllBytes(cache, new byte[] { 1, 2, 3 });
+
+                var cfg3 = new Settings(Path.Combine(test3, "TS3FixLauncher.ini"));
+                cfg3.GamePath = test3;
+                cfg3.UserPath = user3;
+                cfg3.Dxvk = false;
+                cfg3.Borderless = false;
+                cfg3.Backup = true;
+                cfg3.LaunchAfter = false;
+                cfg3.SafeMode = 3;
+                cfg3.TinyUI = false;
+                Worker.Apply(cfg3, s => { });
+
+                bool staleRemoved = true;
+                foreach (string f in new[] { "Sims3SettingsSetter.asi", "wininet.dll", "d3d9.dll" })
+                    if (File.Exists(Path.Combine(bin3, f))) staleRemoved = false;
+                sb.AppendLine("CHECK stale DLLs removed in SafeMode 3: " + (staleRemoved ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK stale SmoothPatch removed: " + (!File.Exists(Path.Combine(pkg3, "ld_SmoothPatch.package")) ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK cache cleaned once: " + (!File.Exists(cache) ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK clean marker has timestamp: " + (File.ReadAllText(marker).Contains("T") ? "OK" : "FAIL"));
+
+                File.WriteAllBytes(cache, new byte[] { 1, 2, 3 });
+                Worker.Apply(cfg3, s => { });
+                sb.AppendLine("CHECK cache not cleaned twice: " + (File.Exists(cache) ? "OK" : "FAIL"));
+
+                // Without S3SS (SafeMode 2) the standalone package is used, and
+                // the obsolete maxactivelots key is dropped from Options.ini.
+                string test4 = Path.Combine(baseDir, "SelfTestPackage");
+                string bin4 = Path.Combine(test4, "Game", "Bin");
+                string user4 = Path.Combine(test4, "User");
+                if (Directory.Exists(test4)) Directory.Delete(test4, true);
+                Directory.CreateDirectory(bin4);
+                Directory.CreateDirectory(user4);
+                foreach (string exe in new[] { "TS3.exe", "TS3W.exe" })
+                    File.WriteAllBytes(Path.Combine(bin4, exe), new byte[] { 1, 2, 3 });
+                string worldDir4 = Path.Combine(test4, "GameData", "Shared", "NonPackaged", "Worlds");
+                Directory.CreateDirectory(worldDir4);
+                File.WriteAllText(Path.Combine(worldDir4, "Sunset Valley.world"), "original");
+                File.WriteAllText(Path.Combine(user4, "Options.ini"), "fullscreen = 1\nmaxactivelots = 1\n");
+                var cfg4 = new Settings(Path.Combine(test4, "TS3FixLauncher.ini"));
+                cfg4.GamePath = test4;
+                cfg4.UserPath = user4;
+                cfg4.LaunchAfter = false;
+                cfg4.Backup = false;
+                cfg4.SafeMode = 2;
+                Worker.Apply(cfg4, s => { });
+                string opt4 = File.ReadAllText(Path.Combine(user4, "Options.ini"));
+                sb.AppendLine("CHECK SmoothPatch installed without S3SS: " + (File.Exists(Path.Combine(user4, "Mods", "Packages", "ld_SmoothPatch.package")) ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK resource.cfg: " + (File.Exists(Path.Combine(user4, "Mods", "resource.cfg")) ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK highdetaillots: " + (opt4.Contains("highdetaillots = 1") ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK enableobjecthiding: " + (opt4.Contains("enableobjecthiding = 1") ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK maxactivelots removed: " + (!opt4.Contains("maxactivelots") ? "OK" : "FAIL"));
+                string worldSrc4 = Path.Combine(Paths.WorkDir, "resources", "Worlds", "Sunset Valley.world");
+                if (File.Exists(worldSrc4))
+                    sb.AppendLine("CHECK fixed world applied: " + (File.ReadAllText(Path.Combine(worldDir4, "Sunset Valley.world")) == File.ReadAllText(worldSrc4) ? "OK" : "FAIL"));
             }
             catch (Exception ex)
             {
@@ -438,6 +569,7 @@ namespace TS3Fix
         public bool Economy = false;
         public bool HighTick = false;
         public bool TinyUI = true;
+        public bool SmoothCamera = true;
         public double UIScale = 1.25;
         public int SafeMode = 0;
         public string Resolution = "";
@@ -458,8 +590,11 @@ namespace TS3Fix
         public void Load()
         {
             if (!File.Exists(file)) return;
+            string[] lines;
+            try { lines = File.ReadAllLines(file); }
+            catch { return; } // заблокированный/битый ini — используем значения по умолчанию
             var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string line in File.ReadAllLines(file))
+            foreach (string line in lines)
             {
                 int i = line.IndexOf('=');
                 if (i <= 0 || line.TrimStart().StartsWith("#")) continue;
@@ -477,6 +612,7 @@ namespace TS3Fix
             Economy = Get(d, "Economy", "0") == "1";
             HighTick = Get(d, "HighTick", "0") == "1";
             TinyUI = Get(d, "TinyUI", "1") == "1";
+            SmoothCamera = Get(d, "SmoothCamera", Get(d, "FixedWorld", "1")) == "1";
             double scale;
             UIScale = double.TryParse(Get(d, "UIScale", "1.25"), NumberStyles.Float, CultureInfo.InvariantCulture, out scale) ? scale : 1.25;
             if (UIScale < 1.0) UIScale = 1.0;
@@ -504,6 +640,7 @@ namespace TS3Fix
             sb.AppendLine("Economy=" + (Economy ? "1" : "0"));
             sb.AppendLine("HighTick=" + (HighTick ? "1" : "0"));
             sb.AppendLine("TinyUI=" + (TinyUI ? "1" : "0"));
+            sb.AppendLine("SmoothCamera=" + (SmoothCamera ? "1" : "0"));
             sb.AppendLine("UIScale=" + UIScale.ToString("R", CultureInfo.InvariantCulture));
             sb.AppendLine("SafeMode=" + SafeMode);
             sb.AppendLine("Resolution=" + Resolution);
@@ -511,186 +648,184 @@ namespace TS3Fix
         }
     }
 
-    // Lightweight drawing-only controls: no images, no WPF, no extra assemblies.
-    internal class BufferedTableLayoutPanel : TableLayoutPanel
+    // Smooth anti-aliased rounded corners (like border-radius in CSS).
+    // A clipped Region gives jagged edges; drawing the path ourselves keeps
+    // corners clean at any DPI. Text stays sharp via TextRenderer.
+    internal static class RoundedUi
     {
-        public BufferedTableLayoutPanel()
+        public static GraphicsPath Path(Rectangle bounds, int radius)
         {
-            DoubleBuffered = true;
+            int d = Math.Max(2, Math.Min(radius * 2, Math.Min(bounds.Width, bounds.Height)));
+            var path = new GraphicsPath();
+            path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+            path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+            path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+            path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
         }
     }
 
-    internal class FlatGroupBox : GroupBox
+    internal class SoftButton : Button
     {
-        public Color BorderColor { get; set; }
-
-        public FlatGroupBox()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer, true);
-            BorderColor = Color.Gray;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.Clear(BackColor);
-            using (Pen p = new Pen(BorderColor))
-                g.DrawRectangle(p, 0, 14, ClientSize.Width - 1, ClientSize.Height - 15);
-            TextRenderer.DrawText(g, Text, Font, new Point(8, 2), ForeColor, TextFormatFlags.NoPadding);
-        }
-    }
-
-    internal class RoundedButton : Button
-    {
-        private bool hover;
         public Color BorderColor { get; set; }
         public Color HoverBackColor { get; set; }
+        public Color PressedBackColor { get; set; }
+        public int CornerRadius { get; set; }
+        public Image InfoImage { get; set; }
 
-        public RoundedButton()
+        private bool hover;
+        private bool pressed;
+
+        public SoftButton()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer, true);
             FlatStyle = FlatStyle.Flat;
-            BorderColor = Color.Transparent;
+            CornerRadius = 10;
+            BorderColor = Color.FromArgb(216, 221, 228);
             HoverBackColor = Color.Empty;
+            PressedBackColor = Color.Empty;
         }
 
         protected override void OnMouseEnter(EventArgs e)
         {
-            hover = true;
-            Invalidate();
-            base.OnMouseEnter(e);
+            hover = true; Invalidate(); base.OnMouseEnter(e);
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
-            hover = false;
-            Invalidate();
-            base.OnMouseLeave(e);
+            hover = false; pressed = false; Invalidate(); base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left) pressed = true;
+            Invalidate(); base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            pressed = false; Invalidate(); base.OnMouseUp(e);
+        }
+
+        private static Color Shift(Color c, int delta)
+        {
+            return Color.FromArgb(Math.Max(0, Math.Min(255, c.R + delta)),
+                                  Math.Max(0, Math.Min(255, c.G + delta)),
+                                  Math.Max(0, Math.Min(255, c.B + delta)));
+        }
+
+        // Without this the double-buffered corners stay black: the buffer is
+        // never erased outside the rounded path. Painting the parent colour
+        // first makes the anti-aliased edge blend into the card, not into black.
+        private Color ParentBackColor()
+        {
+            Control p = Parent;
+            while (p != null)
+            {
+                if (p.BackColor != Color.Transparent) return p.BackColor;
+                p = p.Parent;
+            }
+            return Color.FromArgb(30, 33, 38);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
+            using (SolidBrush bg = new SolidBrush(ParentBackColor()))
+                g.FillRectangle(bg, ClientRectangle);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle r = new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
-            int radius = Math.Min(10, Math.Min(r.Width, r.Height) / 2);
-            Color fill = hover && HoverBackColor != Color.Empty ? HoverBackColor : BackColor;
-            using (GraphicsPath path = RoundedRect(r, radius))
+
+            Color fill = Enabled ? BackColor : Shift(BackColor, 18);
+            if (Enabled && hover)
+            {
+                if (HoverBackColor != Color.Empty) fill = HoverBackColor;
+                else fill = (fill.R + fill.G + fill.B > 360) ? Shift(fill, -12) : Shift(fill, 10);
+            }
+            if (Enabled && pressed)
+            {
+                if (PressedBackColor != Color.Empty) fill = PressedBackColor;
+                else fill = Shift(fill, -18);
+            }
+
+            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath path = RoundedUi.Path(r, CornerRadius))
             using (SolidBrush brush = new SolidBrush(fill))
-            using (Pen pen = new Pen(BorderColor))
             {
                 g.FillPath(brush, path);
-                g.DrawPath(pen, path);
-            }
-            TextRenderer.DrawText(g, Text, Font, ClientRectangle, ForeColor,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-        }
-
-        internal static GraphicsPath RoundedRect(Rectangle r, int radius)
-        {
-            GraphicsPath p = new GraphicsPath();
-            int d = radius * 2;
-            p.AddArc(r.Left, r.Top, d, d, 180, 90);
-            p.AddArc(r.Right - d, r.Top, d, d, 270, 90);
-            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            p.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
-            p.CloseFigure();
-            return p;
-        }
-    }
-
-    internal class TickBox : Control
-    {
-        private bool value;
-
-        public bool Checked
-        {
-            get { return value; }
-            set
-            {
-                if (this.value == value) return;
-                this.value = value;
-                Invalidate();
-            }
-        }
-
-        public TickBox()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable, true);
-            Size = new Size(16, 16);
-        }
-
-        protected override void OnClick(EventArgs e)
-        {
-            Checked = !Checked;
-            base.OnClick(e);
-        }
-
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            if (e.KeyCode == Keys.Space) Checked = !Checked;
-            base.OnKeyDown(e);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.Clear(BackColor);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            Rectangle r = new Rectangle(1, 1, 14, 14);
-            using (GraphicsPath path = RoundedButton.RoundedRect(r, 3))
-            using (SolidBrush fill = new SolidBrush(Color.White))
-            using (Pen pen = new Pen(Color.FromArgb(140, 140, 145)))
-            {
-                g.FillPath(fill, path);
-                g.DrawPath(pen, path);
+                using (Pen pen = new Pen(Enabled ? BorderColor : Shift(BorderColor, 14)))
+                    g.DrawPath(pen, path);
             }
 
-            if (Checked)
+            Rectangle tr = new Rectangle(Padding.Left, Padding.Top,
+                Math.Max(1, Width - Padding.Left - Padding.Right),
+                Math.Max(1, Height - Padding.Top - Padding.Bottom));
+
+            if (InfoImage != null)
             {
-                using (Pen pen = new Pen(Color.FromArgb(20, 20, 20), 2F))
-                {
-                    pen.LineJoin = LineJoin.Round;
-                    g.DrawLines(pen, new[]
-                    {
-                        new Point(4, 8),
-                        new Point(7, 11),
-                        new Point(12, 5)
-                    });
-                }
+                int s = Math.Max(12, Math.Min(18, Height - 8));
+                Rectangle ir = new Rectangle(Width - s - 8, (Height - s) / 2, s, s);
+                // Default GDI+ interpolation makes a 192px icon look noisy when
+                // squeezed into 18px. Bicubic downsampling keeps it clean.
+                InterpolationMode oldInterp = g.InterpolationMode;
+                PixelOffsetMode oldOffset = g.PixelOffsetMode;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.DrawImage(InfoImage, ir, 0, 0, InfoImage.Width, InfoImage.Height, GraphicsUnit.Pixel);
+                g.InterpolationMode = oldInterp;
+                g.PixelOffsetMode = oldOffset;
+                tr.Width = Math.Max(1, tr.Width - (s + 12));
+            }
+
+            TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+            if ((TextAlign & (ContentAlignment.MiddleLeft | ContentAlignment.TopLeft | ContentAlignment.BottomLeft)) != 0)
+                flags |= TextFormatFlags.Left;
+            else
+                flags |= TextFormatFlags.HorizontalCenter;
+            Color text = Enabled ? ForeColor : Color.FromArgb(150, 150, 156);
+            TextRenderer.DrawText(g, Text, Font, tr, text, flags);
+
+            if (Enabled && Focused)
+            {
+                Rectangle fr = new Rectangle(3, 3, Width - 7, Height - 7);
+                if (fr.Width > 2 && fr.Height > 2)
+                    using (GraphicsPath fp = RoundedUi.Path(fr, Math.Max(2, CornerRadius - 3)))
+                    using (Pen p = new Pen(text) { DashStyle = DashStyle.Dot })
+                        g.DrawPath(p, fp);
             }
         }
     }
 
+    // Layout is done by TableLayoutPanel/Dock; only buttons paint their own
+    // rounded shape, so text and focus remain intact.
     internal class MainForm : Form
     {
         private readonly Settings cfg;
         private TextBox tbGame, tbUser, tbSaves, tbBackups;
-        private TickBox cbDxvk, cbBorderless, cbBackup, cbUnlockFps, cbQuality, cbSupersample, cbEconomy, cbHighTick, cbTinyUI;
-        private RoundedButton btnPlay;
-        private Button btnLog;
-        private Label lblStatus, lblMessage;
+        private Button cbDxvk, cbBorderless, cbBackup, cbUnlockFps, cbQuality, cbSupersample, cbEconomy, cbHighTick, cbTinyUI, cbSmoothWorld;
+        private SoftButton btnPlay, btnLog;
+        private PictureBox picGem;
+        private Label lblTitle, lblStatus;
+        private static Image infoIcon;
         private readonly StringBuilder runLog = new StringBuilder();
         private ToolTip tip;
         private bool darkTheme;
-        private Color cText, cPanel, cButton, cBorder, cInput, cOk, cBad, cMuted, cPlay, cPlayBorder;
+        private Color cText, cBg, cCard, cBorder, cInput, cMuted, cAccent, cBad, cOff;
 
         public MainForm()
         {
             cfg = new Settings(Paths.ConfigFile);
             if (string.IsNullOrEmpty(cfg.GamePath)) cfg.GamePath = Detector.FindGame() ?? "";
             if (string.IsNullOrEmpty(cfg.UserPath)) cfg.UserPath = Detector.FindUserData() ?? "";
-            Text = "sims3 launcher";
-            Size = new Size(600, 485);
+            Text = "TS3Fix · The Sims 3";
+            Icon appIcon = LoadAppIcon(256);
+            if (appIcon != null) Icon = appIcon;
+            if (infoIcon == null) infoIcon = LoadInfoIcon();
+            Size = new Size(720, 640);
             MinimumSize = Size;
             StartPosition = FormStartPosition.CenterScreen;
             DoubleBuffered = true;
-            BackColor = SystemColors.Control;
-            ForeColor = Color.Black;
             Font = new Font("Segoe UI", 9F);
             darkTheme = IsDarkWindows();
             BuildUi();
@@ -698,183 +833,278 @@ namespace TS3Fix
             UpdateStatus();
         }
 
+        private static Icon LoadAppIcon(int size = 128)
+        {
+            try
+            {
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("TS3Fix.AppIcon"))
+                    if (s != null) return new Icon(s, size, size);
+            }
+            catch { }
+            return null;
+        }
+
+        private static Image LoadGemImage()
+        {
+            try
+            {
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("TS3Fix.AppIcon"))
+                {
+                    if (s == null) return null;
+                    using (Icon ico = new Icon(s, 256, 256))
+                        return ico.ToBitmap();
+                }
+            }
+            catch { return null; }
+        }
+
+        private static Image LoadInfoIcon()
+        {
+            try
+            {
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("TS3Fix.Info"))
+                {
+                    if (s == null) return null;
+                    var ms = new MemoryStream();
+                    s.CopyTo(ms);
+                    ms.Position = 0;
+                    return Image.FromStream(ms);
+                }
+            }
+            catch { return null; }
+        }
+
+        private Button[] AllToggles()
+        {
+            return new[] { cbDxvk, cbBorderless, cbBackup, cbUnlockFps, cbQuality,
+                           cbSupersample, cbEconomy, cbHighTick, cbTinyUI, cbSmoothWorld };
+        }
+
         private void BuildUi()
         {
             tip = new ToolTip { AutoPopDelay = 9000, InitialDelay = 400, ReshowDelay = 200 };
 
-            var root = new BufferedTableLayoutPanel
+            var root = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4,
-                BackColor = Color.Transparent, Padding = new Padding(14, 12, 14, 12)
+                BackColor = Color.Transparent, Padding = new Padding(20, 18, 20, 18)
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 140));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 169));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 90));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 170));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 236));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             Controls.Add(root);
 
-            var top = new BufferedTableLayoutPanel
+            // Brand row: crystal, title, live version, log.
+            var head = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
-                BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, 6)
+                Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1,
+                BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, 10)
             };
-            top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 52));
+            head.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 80));
+            head.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            head.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76));
+            head.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+            picGem = new PictureBox
+            {
+                Image = LoadGemImage(), SizeMode = PictureBoxSizeMode.Zoom,
+                Dock = DockStyle.Fill, Margin = new Padding(0)
+            };
+            head.Controls.Add(picGem, 0, 0);
+
+            var titles = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+                BackColor = Color.Transparent, Margin = new Padding(0)
+            };
+            titles.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            titles.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+            titles.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            lblTitle = new Label
+            {
+                Text = "TS3Fix", Dock = DockStyle.Fill, AutoSize = false,
+                Font = new Font("Segoe UI", 17F, FontStyle.Bold),
+                TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0)
+            };
             lblStatus = new Label
             {
                 Dock = DockStyle.Fill, AutoSize = false,
-                Font = new Font("Segoe UI", 10F), TextAlign = ContentAlignment.MiddleLeft
+                Font = new Font("Segoe UI", 9F), TextAlign = ContentAlignment.MiddleLeft,
+                Margin = new Padding(0)
             };
-            top.Controls.Add(lblStatus, 0, 0);
-            btnLog = new Button
+            titles.Controls.Add(lblTitle, 0, 0);
+            titles.Controls.Add(lblStatus, 0, 1);
+            head.Controls.Add(titles, 1, 0);
+
+            btnLog = new SoftButton
             {
-                Text = "лог", Dock = DockStyle.Fill, Margin = new Padding(4, 2, 0, 2),
-                FlatStyle = FlatStyle.Flat
+                Text = "Лог", Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat,
+                CornerRadius = 8, Margin = new Padding(10, 20, 0, 20), UseVisualStyleBackColor = false
             };
             btnLog.Click += (s, e) => OpenLog();
-            tip.SetToolTip(btnLog, "лог последнего запуска");
-            top.Controls.Add(btnLog, 1, 0);
-            root.Controls.Add(top, 0, 0);
+            tip.SetToolTip(btnLog, "Лог последнего запуска: что изменил лаунчер и что нашёл в игре");
+            head.Controls.Add(btnLog, 2, 0);
+            root.Controls.Add(head, 0, 0);
 
-            var folders = new FlatGroupBox
-            {
-                Text = "папки", Dock = DockStyle.Fill,
-                Padding = new Padding(8, 5, 8, 5), Margin = new Padding(0)
-            };
-            var ft = new BufferedTableLayoutPanel
+            // Paths card.
+            var paths = Card(root, 1, "Папки");
+            var ft = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 4,
                 BackColor = Color.Transparent
             };
-            ft.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
+            ft.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 116));
             ft.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             ft.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 34));
-            for (int i = 0; i < 4; i++) ft.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+            for (int i = 0; i < 4; i++) ft.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
 
             tbGame = new TextBox { Text = cfg.GamePath };
             tbUser = new TextBox { Text = cfg.UserPath };
             tbSaves = new TextBox { ReadOnly = true };
             tbBackups = new TextBox { ReadOnly = true };
-            FolderRow(ft, 0, "игра", tbGame, true, "папка с Game\\Bin и DLC");
-            FolderRow(ft, 1, "пользователь", tbUser, true, "папка с saves и Options.ini");
-            FolderRow(ft, 2, "сейвы", tbSaves, false, "копии сейвов перед запуском");
-            FolderRow(ft, 3, "бэкапы", tbBackups, false, "копии сейвов и меняемых файлов");
+            FolderRow(ft, 0, "Игра", tbGame, true, "Папка с Game\\Bin и DLC. Меняй, если игра не нашлась сама");
+            FolderRow(ft, 1, "Пользователь", tbUser, true, "Папка с saves и Options.ini. Там лежат твои сохранения");
+            FolderRow(ft, 2, "Сейвы", tbSaves, false, "Копии сохранений перед запуском. Восстановить можно из бэкапа");
+            FolderRow(ft, 3, "Бэкапы", tbBackups, false, "Копии сохранений и файлов, которые меняет лаунчер. Хранятся 5 последних");
             RefreshPathBoxes();
-            folders.Controls.Add(ft);
-            root.Controls.Add(folders, 0, 1);
+            paths.Controls.Add(ft);
 
-            var settings = new FlatGroupBox
-            {
-                Text = "настройки", Dock = DockStyle.Fill,
-                Padding = new Padding(8, 5, 8, 5), Margin = new Padding(0, 6, 0, 6)
-            };
-            var st = new BufferedTableLayoutPanel
+            // Options card: flat toggle chips, standard buttons with text state.
+            var options = Card(root, 2, "Настройки");
+            var st = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 5,
                 BackColor = Color.Transparent
             };
             st.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             st.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            for (int i = 0; i < 5; i++) st.RowStyles.Add(new RowStyle(SizeType.Absolute, 25));
+            for (int i = 0; i < 5; i++) st.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
 
-            CheckRow(st, 0, 0, "DXVK (Vulkan)", cfg.Dxvk, "DX9 в Vulkan; сними, если игра не стартует или идут артефакты", out cbDxvk);
-            CheckRow(st, 1, 0, "без рамки", cfg.Borderless, "игра на весь экран без рамки", out cbBorderless);
-            CheckRow(st, 0, 1, "бэкап сейвов", cfg.Backup, "копировать сейвы перед запуском; хранится 5 последних копий", out cbBackup);
-            CheckRow(st, 1, 1, "снять лимит FPS", cfg.UnlockFps, "убрать лимит 60 FPS; тикрейт остаётся 480", out cbUnlockFps);
-            CheckRow(st, 0, 2, "детали и свет", cfg.Quality, "текстуры, свет, тени, анимации. Разрешение не меняется", out cbQuality);
-            CheckRow(st, 1, 2, "больше пикселей (4K)", cfg.Supersample, "добавляет 1440p/4K/5K/6K. Для настоящего 4K — Resolution=3840x2160 в ini; интерфейс станет мелким", out cbSupersample);
-            CheckRow(st, 0, 3, "экономная графика", cfg.Economy, "минимум текстур и света; перебивает «детали и свет»", out cbEconomy);
-            CheckRow(st, 1, 3, "ровнее на 2× скорости", cfg.HighTick, "тикрейт 960 вместо 480 — меньше фризов при ускорении времени", out cbHighTick);
-            CheckRow(st, 0, 4, "крупный интерфейс", cfg.TinyUI, "Tiny UI Fix: масштаб UIScale из TS3FixLauncher.ini (по умолчанию 1.25; 1 — без масштаба)", out cbTinyUI);
-            settings.Controls.Add(st);
-            root.Controls.Add(settings, 0, 2);
+            ToggleRow(st, 0, 0, "DXVK (Vulkan)", cfg.Dxvk, "Переводит графику DX9 в Vulkan. Выключи, если игра не запускается или видны артефакты", out cbDxvk);
+            ToggleRow(st, 1, 0, "Без рамки", cfg.Borderless, "Игра на весь экран без рамки окна", out cbBorderless);
+            ToggleRow(st, 0, 1, "Бэкап сейвов", cfg.Backup, "Перед запуском копирует сохранения. Хранятся 5 последних копий", out cbBackup);
+            ToggleRow(st, 1, 1, "Снять лимит FPS", cfg.UnlockFps, "Убирает упор в 60 кадров. Скорость самой игры не меняется", out cbUnlockFps);
+            ToggleRow(st, 0, 2, "Детали и свет", cfg.Quality, "Включает патчи S3SS для текстур, света и анимаций. Разрешение экрана не трогает", out cbQuality);
+            ToggleRow(st, 1, 2, "Больше пикселей (4K)", cfg.Supersample, "Добавляет режимы 1440p/4K/5K/6K в меню игры. Для настоящего 4K задай Resolution=3840x2160 в TS3FixLauncher.ini — интерфейс станет мельче", out cbSupersample);
+            ToggleRow(st, 0, 3, "Экономная графика", cfg.Economy, "Минимум текстур и света для слабого ноутбука. Перебивает «Детали и свет»", out cbEconomy);
+            ToggleRow(st, 1, 3, "Ровнее на 2× скорости", cfg.HighTick, "Обновляет мир чаще: 960 раз в секунду вместо 480. Меньше фризов на ускорении ×2", out cbHighTick);
+            ToggleRow(st, 0, 4, "Крупный интерфейс", cfg.TinyUI, "Увеличивает меню и шрифты через Tiny UI Fix. Размер задаётся строкой UIScale в TS3FixLauncher.ini", out cbTinyUI);
+            ToggleRow(st, 1, 4, "Плавный мир", cfg.SmoothCamera, "Всё сразу: ровные 120 кадров и 480 тиков, быстрая загрузка лотов и исправленный Sunset Valley.world из папки resources\\Worlds, если он там есть. Оригинал хранится в бэкапе. Перебивает «Снять лимит FPS» и «Ровнее на 2× скорости»", out cbSmoothWorld);
+            options.Controls.Add(st);
 
-            var bottom = new BufferedTableLayoutPanel
+            // Launch row.
+            var footer = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = Color.Transparent
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 1,
+                BackColor = Color.Transparent
             };
-            bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-            bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
-            btnPlay = new RoundedButton
+            footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            btnPlay = new SoftButton
             {
-                Text = "Играть", Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(45, 135, 90),
-                ForeColor = Color.White, Font = new Font("Segoe UI", 11F, FontStyle.Bold),
-                Margin = new Padding(0)
+                Text = "Играть", Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat,
+                CornerRadius = 16, Font = new Font("Segoe UI", 12F, FontStyle.Bold),
+                Margin = new Padding(0, 0, 0, 8), UseVisualStyleBackColor = false
             };
-            btnPlay.BorderColor = Color.FromArgb(80, 190, 130);
-            tip.SetToolTip(btnPlay, "применить настройки и запустить игру");
+            tip.SetToolTip(btnPlay, "Применить настройки и запустить игру");
             btnPlay.Click += (s, e) => Run();
-            bottom.Controls.Add(btnPlay, 0, 0);
-            lblMessage = new Label
+            footer.Controls.Add(btnPlay, 0, 0);
+            root.Controls.Add(footer, 0, 3);
+        }
+
+        private Panel Card(TableLayoutPanel parent, int row, string title)
+        {
+            var card = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, AutoSize = false,
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+                Padding = new Padding(14, 6, 14, 10), Margin = new Padding(0),
+                BackColor = Color.Transparent
+            };
+            card.Tag = "card";
+            card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            card.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+            card.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+            var head = new Label
+            {
+                Text = title.ToUpperInvariant(), Dock = DockStyle.Fill, AutoSize = false,
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
                 TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0)
             };
-            bottom.Controls.Add(lblMessage, 0, 1);
-            root.Controls.Add(bottom, 0, 3);
+            head.Tag = "section";
+            card.Controls.Add(head, 0, 0);
+
+            var content = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent, Margin = new Padding(0) };
+            content.Tag = "content";
+            card.Controls.Add(content, 0, 1);
+            parent.Controls.Add(card, 0, row);
+            return content;
         }
 
         private void FolderRow(TableLayoutPanel table, int row, string name, TextBox box, bool selectable, string hint)
         {
             table.Controls.Add(new Label
             {
-                Text = name, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft
+                Text = name, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
+                Margin = new Padding(0)
             }, 0, row);
 
             box.Dock = DockStyle.Fill;
-            box.Margin = new Padding(2, 2, 4, 2);
+            box.Margin = new Padding(2, 3, 6, 3);
             tip.SetToolTip(box, hint);
             table.Controls.Add(box, 1, row);
 
             var menu = new ContextMenuStrip();
-            menu.Items.Add("открыть", null, (s, e) => OpenFolder(box.Text.Trim()));
+            menu.Items.Add("Открыть", null, (s, e) => OpenFolder(box.Text.Trim()));
             if (selectable)
-                menu.Items.Add("выбрать...", null, (s, e) => Browse(box, row == 0));
-            var btn = new Button
+                menu.Items.Add("Выбрать...", null, (s, e) => Browse(box, row == 0));
+            var btn = new SoftButton
             {
-                Text = "...", ContextMenuStrip = menu,
-                Font = new Font("Segoe UI", 9F),
-                Size = new Size(28, 22),
+                Text = "...", ContextMenuStrip = menu, FlatStyle = FlatStyle.Flat,
+                CornerRadius = 8, Font = new Font("Segoe UI", 9F), Size = new Size(32, 24),
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Margin = new Padding(4, 2, 0, 2),
-                FlatStyle = FlatStyle.Flat
+                Margin = new Padding(6, 3, 0, 3), UseVisualStyleBackColor = false
             };
             btn.Click += (s, e) => menu.Show(btn, new Point(0, btn.Height));
-            tip.SetToolTip(btn, selectable ? "открыть или выбрать папку" : "открыть папку");
+            tip.SetToolTip(btn, selectable ? "Открыть папку в проводнике или выбрать другую" : "Открыть папку в проводнике");
             table.Controls.Add(btn, 2, row);
         }
 
-        private void CheckRow(TableLayoutPanel table, int col, int row, string name, bool def, string hint, out TickBox box)
+        private void ToggleRow(TableLayoutPanel table, int col, int row, string name, bool def, string hint, out Button box)
         {
-            var cell = new BufferedTableLayoutPanel
+            box = new SoftButton
             {
-                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
-                Margin = new Padding(2, 1, 2, 1)
+                Name = name, Tag = def, Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat,
+                CornerRadius = 12, Font = new Font("Segoe UI", 9F), TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(12, 0, 8, 0), Margin = new Padding(6, 4, 6, 4),
+                UseVisualStyleBackColor = false
             };
-            cell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 18F));
-            cell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            cell.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            SoftButton soft = box as SoftButton;
+            if (soft != null) soft.InfoImage = infoIcon;
+            Button toggle = box;
+            toggle.Click += (s, e) => { toggle.Tag = !IsOn(toggle); StyleToggle(toggle); };
+            tip.SetToolTip(toggle, hint);
+            table.Controls.Add(box, col, row);
+        }
 
-            box = new TickBox
+        private static bool IsOn(Button b)
+        {
+            return b != null && b.Tag is bool && (bool)b.Tag;
+        }
+
+        private void StyleToggle(Button b)
+        {
+            b.Text = (IsOn(b) ? "● " : "○ ") + b.Name;
+            b.BackColor = IsOn(b) ? cAccent : cOff;
+            b.ForeColor = IsOn(b) ? Color.White : cText;
+            SoftButton sb = b as SoftButton;
+            if (sb != null)
             {
-                Checked = def,
-                Anchor = AnchorStyles.Top | AnchorStyles.Left,
-                Margin = new Padding(0, 4, 2, 0)
-            };
-
-            var label = new Label
-            {
-                Text = name, Dock = DockStyle.Fill,
-                TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0)
-            };
-
-            cell.Controls.Add(box, 0, 0);
-            cell.Controls.Add(label, 1, 0);
-            tip.SetToolTip(box, hint);
-            tip.SetToolTip(label, hint);
-            table.Controls.Add(cell, col, row);
+                sb.BorderColor = IsOn(b) ? cAccent : cBorder;
+                sb.HoverBackColor = Color.Empty;
+                sb.PressedBackColor = Color.Empty;
+            }
         }
 
         private static bool IsDarkWindows()
@@ -895,76 +1125,68 @@ namespace TS3Fix
         {
             if (darkTheme)
             {
-                cText = Color.FromArgb(230, 230, 230);
-                cPanel = Color.FromArgb(45, 45, 48);
-                cButton = Color.FromArgb(60, 60, 64);
-                cBorder = Color.FromArgb(90, 90, 96);
-                cInput = Color.FromArgb(32, 32, 34);
-                cOk = Color.FromArgb(111, 208, 140);
-                cBad = Color.FromArgb(255, 138, 128);
-                cMuted = Color.FromArgb(176, 176, 176);
-                cPlay = Color.FromArgb(45, 135, 90);
-                cPlayBorder = Color.FromArgb(80, 190, 130);
+                cText = Color.FromArgb(235, 238, 242);
+                cBg = Color.FromArgb(30, 33, 38);
+                cCard = Color.FromArgb(40, 44, 50);
+                cBorder = Color.FromArgb(72, 78, 86);
+                cInput = Color.FromArgb(50, 54, 60);
+                cMuted = Color.FromArgb(158, 166, 176);
+                cAccent = Color.FromArgb(86, 184, 120);
+                cBad = Color.FromArgb(240, 120, 108);
+                cOff = Color.FromArgb(52, 56, 62);
             }
             else
             {
-                cText = Color.Black;
-                cPanel = SystemColors.Control;
-                cButton = SystemColors.Control;
-                cBorder = SystemColors.ControlDark;
-                cInput = SystemColors.Window;
-                cOk = Color.FromArgb(45, 135, 90);
-                cBad = Color.FromArgb(190, 70, 60);
-                cMuted = Color.Gray;
-                cPlay = Color.FromArgb(45, 135, 90);
-                cPlayBorder = Color.FromArgb(80, 190, 130);
+                cText = Color.FromArgb(28, 32, 38);
+                cBg = Color.FromArgb(242, 244, 247);
+                cCard = Color.White;
+                cBorder = Color.FromArgb(215, 220, 228);
+                cInput = Color.White;
+                cMuted = Color.FromArgb(112, 120, 130);
+                cAccent = Color.FromArgb(45, 135, 90);
+                cBad = Color.FromArgb(185, 70, 60);
+                cOff = Color.FromArgb(236, 239, 243);
             }
 
-            BackColor = cPanel;
-            ForeColor = cText;
+            BackColor = cBg;
             ApplyThemeTo(Controls);
-            btnPlay.BackColor = cPlay;
+            foreach (Button b in AllToggles()) StyleToggle(b);
+            btnPlay.BackColor = cAccent;
             btnPlay.ForeColor = Color.White;
-            btnPlay.BorderColor = cPlayBorder;
+            btnPlay.BorderColor = cAccent;
             btnPlay.HoverBackColor = Color.FromArgb(55, 155, 100);
+            btnPlay.PressedBackColor = Color.FromArgb(38, 115, 75);
+            lblTitle.ForeColor = cText;
             lblStatus.ForeColor = cMuted;
-            lblMessage.ForeColor = cMuted;
         }
 
         private void ApplyThemeTo(Control.ControlCollection controls)
         {
             foreach (Control c in controls)
             {
-                if (c != btnPlay)
+                if (c.Tag as string == "card") c.BackColor = cCard;
+                else if (c.Tag as string == "content") c.BackColor = cCard;
+                else if (c is Panel) c.BackColor = cBg;
+                else if (c is TableLayoutPanel) c.BackColor = Color.Transparent;
+                else if (c is Label)
                 {
-                    if (c is FlatGroupBox)
+                    c.BackColor = Color.Transparent;
+                    c.ForeColor = c.Tag as string == "section" ? cAccent : cText;
+                }
+                else if (c is TextBox)
+                {
+                    c.BackColor = cInput;
+                    c.ForeColor = cText;
+                }
+                else if (c is Button && c != btnPlay)
+                {
+                    Button b = (Button)c;
+                    if (Array.IndexOf(AllToggles(), b) < 0)
                     {
-                        c.BackColor = cPanel;
-                        c.ForeColor = cText;
-                        ((FlatGroupBox)c).BorderColor = cBorder;
-                    }
-                    else if (c is GroupBox || c is Label || c is TableLayoutPanel)
-                    {
-                        c.BackColor = cPanel;
-                        c.ForeColor = cText;
-                    }
-                    else if (c is TextBox)
-                    {
-                        c.BackColor = darkTheme ? cInput : SystemColors.Window;
-                        c.ForeColor = darkTheme ? cText : SystemColors.WindowText;
-                    }
-                    else if (c is Button)
-                    {
-                        Button b = (Button)c;
-                        b.BackColor = darkTheme ? cButton : SystemColors.Control;
-                        b.ForeColor = darkTheme ? cText : Color.Black;
-                        b.FlatAppearance.BorderColor = cBorder;
-                    }
-                    else if (c is TickBox)
-                    {
-                        // Drawn entirely by TickBox.OnPaint; only the surrounding
-                        // background needs to follow the theme.
-                        c.BackColor = cPanel;
+                        b.BackColor = cOff;
+                        b.ForeColor = cText;
+                        SoftButton sb = b as SoftButton;
+                        if (sb != null) sb.BorderColor = cBorder;
                     }
                 }
                 if (c.Controls.Count > 0) ApplyThemeTo(c.Controls);
@@ -995,7 +1217,7 @@ namespace TS3Fix
             string game = tbGame == null ? "" : tbGame.Text.Trim();
             if (string.IsNullOrEmpty(game))
             {
-                lblStatus.Text = "папка игры не выбрана";
+                lblStatus.Text = "Папка игры не выбрана";
                 lblStatus.ForeColor = cMuted;
                 return;
             }
@@ -1007,12 +1229,12 @@ namespace TS3Fix
             bool supported = flavor == Detector.Flavor.Steam || flavor == Detector.Flavor.Retail || flavor == Detector.Flavor.EA;
             if (supported)
             {
-                lblStatus.Text = "версия: " + name + " — всё готово";
-                lblStatus.ForeColor = cOk;
+                lblStatus.Text = "Версия: " + name;
+                lblStatus.ForeColor = cMuted;
             }
             else
             {
-                lblStatus.Text = "версия: " + name + " — патчи по сигнатурам";
+                lblStatus.Text = "Версия: " + name + " — патчи по сигнатурам";
                 lblStatus.ForeColor = cBad;
             }
             if (tip != null) tip.SetToolTip(lblStatus, Worker.EnabledPatches(cfg, flavor));
@@ -1020,7 +1242,7 @@ namespace TS3Fix
 
         private void Browse(TextBox tb, bool game)
         {
-            var d = new FolderBrowserDialog { Description = game ? "папка игры" : "папка пользователя" };
+            var d = new FolderBrowserDialog { Description = game ? "Папка игры" : "Папка пользователя" };
             if (!string.IsNullOrEmpty(tb.Text)) d.SelectedPath = tb.Text;
             if (d.ShowDialog(this) == DialogResult.OK)
             {
@@ -1030,8 +1252,6 @@ namespace TS3Fix
                 cfg.Save();
                 RefreshPathBoxes();
                 UpdateStatus();
-                lblMessage.Text = "";
-                lblMessage.ForeColor = cMuted;
             }
         }
 
@@ -1061,7 +1281,7 @@ namespace TS3Fix
             try
             {
                 if (!File.Exists(path))
-                    File.WriteAllText(path, runLog.Length == 0 ? "лог пока пуст — нажми «Играть»\r\n" : runLog.ToString(), new UTF8Encoding(false));
+                    File.WriteAllText(path, runLog.Length == 0 ? "Лог пока пуст — нажми «Играть»\r\n" : runLog.ToString(), new UTF8Encoding(false));
 
                 Process.Start(new ProcessStartInfo
                 {
@@ -1072,8 +1292,7 @@ namespace TS3Fix
             }
             catch (Exception ex)
             {
-                lblMessage.ForeColor = cBad;
-                lblMessage.Text = "не удалось открыть лог: " + ex.Message;
+                MessageBox.Show(this, "Не удалось открыть лог:\n" + ex.Message, "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -1082,21 +1301,20 @@ namespace TS3Fix
             cfg.GamePath = tbGame.Text.Trim();
             cfg.UserPath = tbUser.Text.Trim();
             RefreshPathBoxes();
-            cfg.Dxvk = cbDxvk.Checked;
-            cfg.Borderless = cbBorderless.Checked;
-            cfg.Backup = cbBackup.Checked;
+            cfg.Dxvk = IsOn(cbDxvk);
+            cfg.Borderless = IsOn(cbBorderless);
+            cfg.Backup = IsOn(cbBackup);
             cfg.LaunchAfter = true;
-            cfg.UnlockFps = cbUnlockFps.Checked;
-            cfg.Quality = cbQuality.Checked;
-            cfg.Supersample = cbSupersample.Checked;
-            cfg.Economy = cbEconomy.Checked;
-            cfg.HighTick = cbHighTick.Checked;
-            cfg.TinyUI = cbTinyUI.Checked;
+            cfg.UnlockFps = IsOn(cbUnlockFps);
+            cfg.Quality = IsOn(cbQuality);
+            cfg.Supersample = IsOn(cbSupersample);
+            cfg.Economy = IsOn(cbEconomy);
+            cfg.HighTick = IsOn(cbHighTick);
+            cfg.TinyUI = IsOn(cbTinyUI);
+            cfg.SmoothCamera = IsOn(cbSmoothWorld);
             cfg.Save();
 
             btnPlay.Enabled = false;
-            lblMessage.ForeColor = cMuted;
-            lblMessage.Text = "применяю...";
             runLog.Length = 0;
             Log("=== " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " ===");
             Log("Игра: " + cfg.GamePath);
@@ -1106,14 +1324,10 @@ namespace TS3Fix
             try
             {
                 Worker.Apply(cfg, Log);
-                lblMessage.ForeColor = cOk;
-                lblMessage.Text = "патчи применены, игра запущена — жди окно до минуты";
             }
             catch (Exception ex)
             {
                 Log("ОШИБКА: " + ex.Message);
-                lblMessage.ForeColor = cBad;
-                lblMessage.Text = "ОШИБКА: " + ex.Message;
                 MessageBox.Show(this, "Не удалось применить патчи:\n" + ex.Message, "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
@@ -1142,6 +1356,23 @@ namespace TS3Fix
                 File.Copy(tmp, dest, true);
                 File.Delete(tmp);
                 log("  " + Path.GetFileName(dest) + " (" + new FileInfo(dest).Length + " байт)");
+            }
+        }
+
+        // Disabling a component must also remove the file installed by earlier runs,
+        // otherwise the old DLL keeps loading even in SafeMode.
+        private static void RemoveInstalled(string path, string backupDir, string label, Logger log)
+        {
+            if (!File.Exists(path)) return;
+            try
+            {
+                File.Copy(path, Path.Combine(backupDir, Path.GetFileName(path)), true);
+                File.Delete(path);
+                log("  " + label + ": удалён файл прошлого запуска " + Path.GetFileName(path) + " (копия в бэкапе)");
+            }
+            catch (Exception ex)
+            {
+                log("  " + label + ": не удалось удалить " + Path.GetFileName(path) + ": " + ex.Message);
             }
         }
 
@@ -1325,6 +1556,90 @@ namespace TS3Fix
                     new UTF8Encoding(false));
                 log("  resource.cfg: создан");
             }
+        }
+
+        // ellacharmed's fixed worlds are optional: the user drops the patched
+        // .world into resources\Worlds next to the launcher. The original is
+        // always copied into the run's Backups folder before replacing it.
+        private static readonly string[] FixedWorldNames = { "Sunset Valley.world" };
+
+        private static string FindFixedWorld(string name)
+        {
+            string[] dirs = {
+                Path.Combine(Paths.WorkDir, "resources", "Worlds"),
+                Path.Combine(Paths.WorkDir, "Worlds"),
+                Path.Combine(Paths.WorkDir, "resources")
+            };
+            foreach (string dir in dirs)
+            {
+                string p = Path.Combine(dir, name);
+                if (File.Exists(p)) return p;
+            }
+            return null;
+        }
+
+        private static string Sha256(string file)
+        {
+            using (var stream = File.OpenRead(file))
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+        }
+
+        private static bool EnsureFixedWorlds(string game, string backupDir, Logger log)
+        {
+            string worlds = Path.Combine(game, "GameData", "Shared", "NonPackaged", "Worlds");
+            if (!Directory.Exists(worlds)) return false;
+
+            bool applied = false, found = false;
+            foreach (string name in FixedWorldNames)
+            {
+                string src = FindFixedWorld(name);
+                if (src == null) continue;
+                found = true;
+                string dest = Path.Combine(worlds, name);
+                if (!File.Exists(dest)) continue;
+                if (Sha256(src) == Sha256(dest))
+                {
+                    log("  " + name + ": уже исправленный");
+                    continue;
+                }
+                File.Copy(dest, Path.Combine(backupDir, name), true);
+                File.Copy(src, dest, true);
+                log("  " + name + ": заменён на исправленный (оригинал в бэкапе)");
+                applied = true;
+            }
+            if (!found) log("  исправленный .world не найден в resources\\Worlds — подмена пропущена");
+            return applied;
+        }
+
+        // When the toggle is turned off, put the stock world back from the
+        // newest backup that contains it. The launcher only ever backs up the
+        // file it replaces, so the copy there is the original.
+        private static bool RestoreFixedWorlds(string game, Logger log)
+        {
+            string worlds = Path.Combine(game, "GameData", "Shared", "NonPackaged", "Worlds");
+            string root = Paths.BackupDir;
+            if (!Directory.Exists(worlds) || !Directory.Exists(root)) return false;
+
+            string[] dirs = Directory.GetDirectories(root);
+            Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+            bool restored = false;
+            foreach (string name in FixedWorldNames)
+            {
+                string dest = Path.Combine(worlds, name);
+                if (!File.Exists(dest)) continue;
+                for (int i = dirs.Length - 1; i >= 0; i--)
+                {
+                    string orig = Path.Combine(dirs[i], name);
+                    if (!File.Exists(orig)) continue;
+                    if (Sha256(orig) == Sha256(dest)) break;
+                    File.Copy(orig, dest, true);
+                    log("  " + name + ": возвращён оригинал из бэкапа");
+                    restored = true;
+                    break;
+                }
+            }
+            return restored;
         }
 
         private static string PsQ(string s)
@@ -1524,7 +1839,8 @@ namespace TS3Fix
                 {"enabletelemetry", "0"},
                 {"enableingamestore", "0"},
                 {"receiveconnecttns", "0"},
-                {"maxactivelots", "1"},
+                {"highdetaillots", "1"},
+                {"enableobjecthiding", "1"},
                 {"simwhileminimized", "0"},
                 {"generalreflections", "0"},
                 {"resolution", width + " " + height + " " + refresh},
@@ -1541,19 +1857,22 @@ namespace TS3Fix
             }
 
             var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < lines.Length; i++)
+            var list = new List<string>();
+            foreach (string line in lines)
             {
-                int eq = lines[i].IndexOf('=');
-                if (eq <= 0) continue;
-                string key = lines[i].Substring(0, eq).Trim();
+                int eq = line.IndexOf('=');
+                if (eq <= 0) { list.Add(line); continue; }
+                string key = line.Substring(0, eq).Trim();
+                // Superseded by highdetaillots + enableobjecthiding.
+                if (key.Equals("maxactivelots", StringComparison.OrdinalIgnoreCase)) continue;
                 string val;
                 if (values.TryGetValue(key, out val))
                 {
-                    lines[i] = key + " = " + val;
+                    list.Add(key + " = " + val);
                     found.Add(key);
                 }
+                else list.Add(line);
             }
-            var list = new List<string>(lines);
             foreach (var kv in values)
                 if (!found.Contains(kv.Key)) list.Add(kv.Key + " = " + kv.Value);
             File.WriteAllLines(path, list.ToArray());
@@ -1585,18 +1904,6 @@ namespace TS3Fix
             "UncompressedLotTexturesPatch", "UncompressedSimTexturesPatch", "SmoothPatchPrecise",
         };
 
-        public static string EnabledSummary(Settings cfg, Detector.Flavor flavor)
-        {
-            bool supported = flavor == Detector.Flavor.Steam || flavor == Detector.Flavor.Retail || flavor == Detector.Flavor.EA;
-            string parts = supported ? "S3SS 1.6.3 + SmoothPatch" : "S3SS по сигнатурам";
-            if (cfg.Dxvk) parts += " + DXVK";
-            parts += " + LAA";
-            if (cfg.Quality && !cfg.Economy) parts += " + качество";
-            if (supported && cfg.Supersample) parts += " + 4K";
-            if (cfg.HighTick) parts += " + тик 960";
-            return parts;
-        }
-
         public static string EnabledPatches(Settings cfg, Detector.Flavor flavor)
         {
             var s = new StringBuilder();
@@ -1607,7 +1914,11 @@ namespace TS3Fix
                 s.AppendLine("  RefPackDecompressor, Mimalloc, OversizedThreadStackFix, CPUOptimization,");
                 s.AppendLine("  CreateFileRandomAccess, TimerOptimization, StartupWarningDialogFix, ExpandedCrashLogs,");
                 s.AppendLine("  StoreFeaturedItemsDisablePatch, LotStreamingOptimizations, GCFinalizeThrottle, GCTryToCollect");
-                s.AppendLine("SmoothPatchPrecise — включён (tickRate=" + (cfg.HighTick ? "960" : "480") + ", frameRateLimit=" + (cfg.UnlockFps ? "0" : "60") + ")");
+                s.AppendLine("SmoothPatchPrecise — включён (tickRate=" + (cfg.SmoothCamera ? "480" : cfg.HighTick ? "960" : "480")
+                    + ", frameRateLimit=" + (cfg.SmoothCamera ? "120" : cfg.UnlockFps ? "0" : "60") + ")");
+                s.AppendLine("Плавный мир — " + (cfg.SmoothCamera
+                    ? "включён: ровные 120 FPS, 480 тиков, AdaptiveWait, быстрая загрузка лотов, исправленный .world если есть"
+                    : "выключен"));
                 s.AppendLine("Патчи качества — " + (cfg.Quality && !cfg.Economy
                     ? "включены: AnimationBlendPatch, BradyBunchBegone, GCStopWorld, LightingQualityPatch, SplitLevelLightingFix, UncompressedLotTexturesPatch, UncompressedSimTexturesPatch"
                     : "выключены"));
@@ -1621,10 +1932,13 @@ namespace TS3Fix
                 s.AppendLine("Патчи качества — " + (cfg.Quality && !cfg.Economy
                     ? "включены: AnimationBlendPatch, BradyBunchBegone, GCStopWorld, SplitLevelLightingFix, UncompressedLotTexturesPatch, UncompressedSimTexturesPatch"
                     : "выключены"));
-                s.AppendLine("SmoothPatchPrecise — включён (tickRate=" + (cfg.HighTick ? "960" : "480") + ", frameRateLimit=" + (cfg.UnlockFps ? "0" : "60") + ")");
+                s.AppendLine("SmoothPatchPrecise — включён (tickRate=" + (cfg.SmoothCamera ? "480" : cfg.HighTick ? "960" : "480")
+                    + ", frameRateLimit=" + (cfg.SmoothCamera ? "120" : cfg.UnlockFps ? "0" : "60") + ")");
+                s.AppendLine("Плавный мир — " + (cfg.SmoothCamera ? "включён (настройки тайминга, .world не трогается)" : "выключен"));
                 s.AppendLine("Адресные патчи выключены: Mimalloc, CPUOptimization, LightingQualityPatch, TimerOptimization, AdaptiveWait, ResolutionSpoofer, SmoothPatchClassic");
             }
-            s.AppendLine("Всегда: Ultimate ASI Loader (wininet.dll), Large Address Aware, ld_SmoothPatch.package (CAS/одежда/строительство)");
+            s.AppendLine("Всегда: Ultimate ASI Loader (wininet.dll), Large Address Aware");
+            s.AppendLine("ld_SmoothPatch.package: только без SmoothPatchPrecise из S3SS (иначе хуки таймера дублируются)");
             s.AppendLine("DXVK 3.1.1 — " + (cfg.Dxvk ? "включён (d3d9.dll)" : "выключен"));
             s.AppendLine("Tiny UI Fix 1.5.3 — " + (cfg.TinyUI && cfg.SafeMode == 0 && cfg.UIScale > 1.001
                 ? "включён, масштаб " + cfg.UIScale.ToString("R", CultureInfo.InvariantCulture)
@@ -1642,8 +1956,13 @@ namespace TS3Fix
             s.AppendLine();
         }
 
-        private static string Toml(bool dxvk, bool borderless, bool unlockFps, bool quality, bool supersample, bool economy, bool highTick, Detector.Flavor flavor)
+        public static string Toml(bool dxvk, bool borderless, bool unlockFps, bool quality, bool supersample, bool economy, bool highTick, bool smoothCamera, Detector.Flavor flavor)
         {
+            // A fixed frame rate gives even frame times; "unlimited" on a high-refresh
+            // monitor makes the game present frames at an uneven pace, which reads as
+            // a ragged/torn world. 120 is exactly half of 240 Hz and divides 480 TPS.
+            int tickRate = smoothCamera ? 480 : (highTick ? 960 : 480);
+            int frameRate = smoothCamera ? 120 : (unlockFps ? 0 : 60);
             var s = new StringBuilder();
             s.AppendLine("# Generated by TS3FixLauncher - не редактировать вручную");
             s.AppendLine("[meta]");
@@ -1656,13 +1975,29 @@ namespace TS3Fix
                 string[] core = {
                     "RefPackDecompressor", "Mimalloc", "OversizedThreadStackFix", "CPUOptimization",
                     "CreateFileRandomAccess", "TimerOptimization", "StartupWarningDialogFix",
-                    "ExpandedCrashLogs", "StoreFeaturedItemsDisablePatch", "LotStreamingOptimizations",
+                    "ExpandedCrashLogs", "StoreFeaturedItemsDisablePatch",
                     "GCFinalizeThrottle", "GCTryToCollect",
                 };
                 foreach (string p in core) PatchBlock(s, p, true);
                 foreach (string p in QualityPatches) PatchBlock(s, p, quality && !economy);
 
-                PatchBlock(s, "AdaptiveWait", false);
+                // Faster lot rebuilds: the default 2 objects / 16 ms leaves objects
+                // popping in while the camera moves, which looks like a torn world.
+                s.AppendLine("[patches.LotStreamingOptimizations]");
+                s.AppendLine("enabled = true");
+                if (smoothCamera)
+                {
+                    s.AppendLine("objectThrottle = true");
+                    s.AppendLine("mapViewBlocker = true");
+                    s.AppendLine("visibilityOverride = true");
+                    s.AppendLine("streamingSettings = true");
+                    s.AppendLine("objectsPerLot = 16");
+                    s.AppendLine("delayMs = 4");
+                    s.AppendLine("cameraSpeedThreshold = 10.0");
+                }
+                s.AppendLine();
+
+                PatchBlock(s, "AdaptiveWait", smoothCamera);
                 PatchBlock(s, "MirrorSettings", false);
                 PatchBlock(s, "SmoothPatchClassic", false);
                 PatchBlock(s, "WorldCacheSizePatch", false);
@@ -1670,9 +2005,11 @@ namespace TS3Fix
 
                 s.AppendLine("[patches.SmoothPatchPrecise]");
                 s.AppendLine("enabled = true");
-                s.AppendLine("tickRateLimit = " + (highTick ? "960.0" : "480.0"));
-                s.AppendLine("frameRateLimit = " + (unlockFps ? "0.0" : "60.0"));
-                s.AppendLine("frameRateLimitInactive = 30.0");
+                s.AppendLine("tickRateLimit = " + tickRate.ToString(CultureInfo.InvariantCulture) + ".0");
+                s.AppendLine("frameRateLimit = " + frameRate.ToString(CultureInfo.InvariantCulture) + ".0");
+                // -1 = match the active frame rate; a fixed 30 FPS cap here makes the
+                // game choppy whenever the window briefly loses focus.
+                s.AppendLine("frameRateLimitInactive = -1.0");
                 s.AppendLine("\"Tick at most once per frame\" = false");
                 s.AppendLine();
             }
@@ -1680,19 +2017,24 @@ namespace TS3Fix
             {
                 foreach (string p in AllPatches)
                 {
+                    // SmoothPatchPrecise is written once below with its full settings;
+                    // declaring the table here too makes the whole TOML invalid.
+                    if (p == "SmoothPatchPrecise") continue;
                     bool enabled = false;
                     if (Array.IndexOf(PatternPatches, p) >= 0)
                     {
-                        enabled = p == "SmoothPatchPrecise" || Array.IndexOf(QualityPatches, p) < 0 || (quality && !economy);
+                        enabled = Array.IndexOf(QualityPatches, p) < 0 || (quality && !economy);
                     }
                     PatchBlock(s, p, enabled);
                 }
 
                 s.AppendLine("[patches.SmoothPatchPrecise]");
                 s.AppendLine("enabled = true");
-                s.AppendLine("tickRateLimit = " + (highTick ? "960.0" : "480.0"));
-                s.AppendLine("frameRateLimit = " + (unlockFps ? "0.0" : "60.0"));
-                s.AppendLine("frameRateLimitInactive = 30.0");
+                s.AppendLine("tickRateLimit = " + tickRate.ToString(CultureInfo.InvariantCulture) + ".0");
+                s.AppendLine("frameRateLimit = " + frameRate.ToString(CultureInfo.InvariantCulture) + ".0");
+                // -1 = match the active frame rate; a fixed 30 FPS cap here makes the
+                // game choppy whenever the window briefly loses focus.
+                s.AppendLine("frameRateLimitInactive = -1.0");
                 s.AppendLine("\"Tick at most once per frame\" = false");
                 s.AppendLine();
             }
@@ -1717,14 +2059,18 @@ namespace TS3Fix
 
         private static bool NeedCacheClean(string userDir)
         {
-            DateTime last = DateTime.MinValue;
-            try
-            {
-                DateTime parsed;
-                if (DateTime.TryParseExact(File.ReadAllText(CleanMarker(userDir)).Trim(), "yyyy-MM-dd",
-                        CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed)) last = parsed;
-            }
+            string raw = "";
+            try { raw = File.ReadAllText(CleanMarker(userDir)).Trim(); }
             catch { }
+
+            DateTime last = DateTime.MinValue;
+            DateTime parsed;
+            // Old markers stored only yyyy-MM-dd (midnight), which caused the caches
+            // to be wiped on every launch on the same day after a crash.
+            if (DateTime.TryParseExact(raw, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed))
+                last = parsed;
+            else if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out parsed))
+                last = parsed;
 
             try
             {
@@ -1775,7 +2121,11 @@ namespace TS3Fix
 
             log("Установка патчей в Game\\Bin:");
             if (cfg.SafeMode >= 1)
+            {
                 log("  SafeMode: S3SS и ASI-загрузчик не устанавливаются");
+                RemoveInstalled(Path.Combine(gameBin, "Sims3SettingsSetter.asi"), backupRoot, "S3SS", log);
+                RemoveInstalled(Path.Combine(gameBin, "wininet.dll"), backupRoot, "ASI-загрузчик", log);
+            }
             else
             {
                 Extract("TS3Fix.Sims3SettingsSetter.asi", Path.Combine(gameBin, "Sims3SettingsSetter.asi"), log);
@@ -1784,7 +2134,10 @@ namespace TS3Fix
             if (cfg.Dxvk && cfg.SafeMode < 2)
                 Extract("TS3Fix.d3d9.dll", Path.Combine(gameBin, "d3d9.dll"), log);
             else
+            {
                 log("  DXVK не ставится (галочка или SafeMode >= 2)");
+                RemoveInstalled(Path.Combine(gameBin, "d3d9.dll"), backupRoot, "DXVK", log);
+            }
 
             log("Память (4 ГБ):");
             if (cfg.SafeMode >= 4)
@@ -1803,7 +2156,7 @@ namespace TS3Fix
             else
             {
                 if (File.Exists(toml)) File.Copy(toml, Path.Combine(backupRoot, "S3SS.toml"), true);
-                File.WriteAllText(toml, Toml(cfg.Dxvk, cfg.Borderless, cfg.UnlockFps, cfg.Quality, cfg.Supersample, cfg.Economy, cfg.HighTick, flavor), new UTF8Encoding(false));
+                File.WriteAllText(toml, Toml(cfg.Dxvk, cfg.Borderless, cfg.UnlockFps, cfg.Quality, cfg.Supersample, cfg.Economy, cfg.HighTick, cfg.SmoothCamera, flavor), new UTF8Encoding(false));
                 log("Настройки S3SS записаны (патчи включены при каждом запуске)");
             }
 
@@ -1814,56 +2167,92 @@ namespace TS3Fix
                 UpdateOptions(user, cfg.Borderless, cfg.Resolution, cfg.Economy, log);
                 EnsureGpuEntry(gameBin, user, backupRoot, log);
             }
-            if (cfg.SafeMode >= 3)
-                log("SafeMode: ld_SmoothPatch.package не ставится (если уже есть в Mods\\Packages — убери его вручную)");
+            // S3SS SmoothPatchPrecise replaces Lazy Duchess' patch. Running both
+            // duplicates timer hooks and stutters at lot/camera boundaries.
+            bool preciseActive = cfg.SafeMode < 1;
+            if (cfg.SafeMode >= 3 || preciseActive)
+            {
+                log(preciseActive
+                    ? "ld_SmoothPatch.package не ставится: активен SmoothPatchPrecise из S3SS"
+                    : "SafeMode: ld_SmoothPatch.package не ставится");
+                RemoveInstalled(Path.Combine(user, "Mods", "Packages", "ld_SmoothPatch.package"), backupRoot, "Smooth Patch", log);
+            }
             else
             {
                 log("Пакет Smooth Patch:");
                 EnsureSmoothPatchPackage(user, backupRoot, log);
             }
 
-            bool cleaned = NeedCacheClean(user);
-            if (cleaned)
+            bool worldFixed = false;
+            if (!cfg.SmoothCamera)
             {
-                string[] caches = { "CASPartCache.package", "compositorCache.package", "scriptCache.package", "simCompositorCache.package", "socialCache.package" };
-                int n = 0;
-                foreach (string c in caches)
+                if (RestoreFixedWorlds(game, log)) log("Плавный мир выключен — возвращён стоковый .world");
+            }
+            else if (cfg.SafeMode < 3)
+                worldFixed = EnsureFixedWorlds(game, backupRoot, log);
+            else log("SafeMode: файлы .world не меняются");
+
+            bool cleaned = false;
+            if (cfg.SafeMode >= 4)
+                log("SafeMode 4: кэши не трогаются");
+            else
+            {
+                cleaned = NeedCacheClean(user);
+                if (cleaned)
                 {
-                    string p = Path.Combine(user, c);
-                    if (!File.Exists(p)) continue;
-                    File.Copy(p, Path.Combine(backupRoot, c), true);
-                    File.Delete(p);
-                    n++;
+                    string[] caches = { "CASPartCache.package", "compositorCache.package", "scriptCache.package", "simCompositorCache.package", "socialCache.package" };
+                    int n = 0;
+                    foreach (string c in caches)
+                    {
+                        string p = Path.Combine(user, c);
+                        if (!File.Exists(p)) continue;
+                        File.Copy(p, Path.Combine(backupRoot, c), true);
+                        File.Delete(p);
+                        n++;
+                    }
+                    File.WriteAllText(CleanMarker(user), DateTime.Now.ToString("O", CultureInfo.InvariantCulture), new UTF8Encoding(false));
+                    log("Кэшей удалено: " + n + " (копии в бэкапе)");
                 }
-                File.WriteAllText(CleanMarker(user), DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), new UTF8Encoding(false));
-                log("Кэшей удалено: " + n + " (копии в бэкапе)");
             }
 
             EnsureTinyUi(cfg, log);
 
             string readme = Path.Combine(user, "TS3Fix_что_сделано.txt");
-            File.WriteAllText(readme,
-                "Лаунчер TS3Fix применил:\n" +
-                "- версия игры: " + flavor + "\n" +
-                "- Sims3SettingsSetter 1.6.3 (" + (flavor == Detector.Flavor.Steam || flavor == Detector.Flavor.Retail || flavor == Detector.Flavor.EA ? "патчи включены" : "патчи отключены: версия не поддерживается") + ")\n" +
-                "- Ultimate ASI Loader (wininet.dll)\n" +
-                (cfg.Dxvk ? "- DXVK 3.1.1 (DX9 -> Vulkan)\n" : "") +
-                "- Large Address Aware для TS3.exe / TS3W.exe\n" +
-                "- разрешение монитора в Options.ini (переопределение: Resolution=1920x1080 в TS3FixLauncher.ini)\n" +
-                "- запись видеокарты в GraphicsCards.sgr (копия в бэкапе)\n" +
-                (cfg.Quality && !cfg.Economy ? "- патчи качества: текстуры, свет, анимации\n" : "") +
-                (cfg.Supersample ? "- ResolutionSpoofer: суперсэмплинг 1440p/4K/5K/6K (нужен Tiny UI Fix для размера интерфейса)\n" : "") +
-                (cfg.TinyUI && cfg.SafeMode == 0 && cfg.UIScale > 1.001
-                    ? "- Tiny UI Fix 1.5.3: масштаб интерфейса " + cfg.UIScale.ToString("R", CultureInfo.InvariantCulture) + " (Mods\\TinyUIFix\\tiny-ui-fix.package)\n"
-                    : "") +
-                (cfg.Economy ? "- эконом-графика в Options.ini (слабый ноут)\n" : "") +
-                (cfg.HighTick ? "- тикрейт 960 вместо 480 (при 2х скорости)\n" : "") +
-                "- ld_SmoothPatch.package в Mods\\Packages (CAS, одежда, строительство)\n" +
-                "- настройки S3SS в " + toml + "\n" +
-                (cleaned ? "- кэши очищены автоматически (копии в бэкапе)\n" : "") +
-                "- бэкап в " + backupRoot + " (сейвы, Options.ini, логи вылетов; хранятся последние 5 копий)\n" +
-                "Источники: github.com/sims3fiend/Sims3SettingsSetter, github.com/ThirteenAG/Ultimate-ASI-Loader, github.com/doitsujin/dxvk\n",
-                new UTF8Encoding(false));
+            bool supported = flavor == Detector.Flavor.Steam || flavor == Detector.Flavor.Retail || flavor == Detector.Flavor.EA;
+            var report = new StringBuilder();
+            report.AppendLine("Лаунчер TS3Fix применил:");
+            report.AppendLine("- версия игры: " + flavor);
+            report.AppendLine("- режим: SafeMode " + cfg.SafeMode + (cfg.SafeMode == 0 ? " (все компоненты)" : " (часть компонентов отключена)"));
+            if (cfg.SafeMode >= 1)
+                report.AppendLine("- S3SS и Ultimate ASI Loader: не установлены/удалены");
+            else
+                report.AppendLine("- Sims3SettingsSetter 1.6.3 (" + (supported ? "патчи включены" : "только патчи по сигнатурам") + ") и Ultimate ASI Loader (wininet.dll)");
+            if (cfg.Dxvk && cfg.SafeMode < 2) report.AppendLine("- DXVK 3.1.1 (DX9 -> Vulkan)");
+            else report.AppendLine("- DXVK: не установлен/удалён");
+            if (cfg.SafeMode < 4) report.AppendLine("- Large Address Aware проверен для TS3.exe / TS3W.exe");
+            else report.AppendLine("- Large Address Aware: не трогался");
+            if (cfg.SafeMode < 4) report.AppendLine("- Options.ini и GraphicsCards.sgr: настройки применены (копии в бэкапе)");
+            else report.AppendLine("- Options.ini и GraphicsCards.sgr: не трогались");
+            if (cfg.SafeMode < 1 && cfg.Quality && !cfg.Economy) report.AppendLine("- патчи качества: текстуры, свет, анимации");
+            if (cfg.SafeMode < 1 && cfg.Supersample) report.AppendLine("- ResolutionSpoofer: суперсэмплинг 1440p/4K/5K/6K (нужен Tiny UI Fix для размера интерфейса)");
+            if (cfg.TinyUI && cfg.SafeMode == 0 && cfg.UIScale > 1.001)
+                report.AppendLine("- Tiny UI Fix 1.5.3: масштаб интерфейса " + cfg.UIScale.ToString("R", CultureInfo.InvariantCulture) + " (Mods\\TinyUIFix\\tiny-ui-fix.package)");
+            if (cfg.Economy && cfg.SafeMode < 4) report.AppendLine("- эконом-графика в Options.ini (слабый ноут)");
+            if (cfg.SmoothCamera && cfg.SafeMode < 1)
+                report.AppendLine("- плавный мир: 120 FPS, 480 тиков, AdaptiveWait, лоты грузятся по 16 объектов за 4 мс" + (worldFixed ? ", исправленный .world" : ""));
+            else if (cfg.HighTick && cfg.SafeMode < 1) report.AppendLine("- тикрейт 960 вместо 480 (при 2х скорости)");
+            if (preciseActive) report.AppendLine("- ld_SmoothPatch.package: не установлен/удалён (SmoothPatchPrecise из S3SS уже делает эту работу)");
+            else if (cfg.SafeMode < 3) report.AppendLine("- ld_SmoothPatch.package в Mods\\Packages (CAS, одежда, строительство)");
+            else report.AppendLine("- ld_SmoothPatch.package: не установлен/удалён");
+            if (worldFixed) report.AppendLine("- Sunset Valley.world: исправленная версия (оригинал в бэкапе)");
+            else if (!cfg.SmoothCamera) report.AppendLine("- Sunset Valley.world: «Плавный мир» выключен, стоковый файл возвращён из бэкапа");
+            if (cfg.SafeMode < 1) report.AppendLine("- настройки S3SS в " + toml);
+            else report.AppendLine("- S3SS.toml: не изменялся");
+            if (cleaned) report.AppendLine("- кэши очищены автоматически (копии в бэкапе)");
+            if (cfg.Backup) report.AppendLine("- бэкап в " + backupRoot + " (сейвы, Options.ini, логи вылетов; хранятся последние 5 копий)");
+            else report.AppendLine("- бэкап сейвов выключен в настройках");
+            report.AppendLine("Источники: github.com/sims3fiend/Sims3SettingsSetter, github.com/ThirteenAG/Ultimate-ASI-Loader, github.com/doitsujin/dxvk");
+            File.WriteAllText(readme, report.ToString(), new UTF8Encoding(false));
 
             log("Готово.");
 

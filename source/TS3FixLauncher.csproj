@@ -23,5 +23,9 @@
     <EmbeddedResource Include="..\resources\wininet.dll" LogicalName="TS3Fix.wininet.dll" />
     <EmbeddedResource Include="..\resources\d3d9.dll" LogicalName="TS3Fix.d3d9.dll" />
     <EmbeddedResource Include="..\resources\ld_SmoothPatch.package" LogicalName="TS3Fix.ld_SmoothPatch.package" />
+    <EmbeddedResource Include="..\resources\tiny-ui-fix-for-ts3.zip" LogicalName="TS3Fix.TinyUI.zip" />
+    <EmbeddedResource Include="..\resources\s3pi.zip" LogicalName="TS3Fix.DBPF.zip" />
+    <EmbeddedResource Include="..\info.png" LogicalName="TS3Fix.Info" />
+    <EmbeddedResource Include="..\app.ico" LogicalName="TS3Fix.AppIcon" />
   </ItemGroup>
 </Project>

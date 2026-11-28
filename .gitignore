@@ -12,6 +12,11 @@ source/obj/
 *.suo
 .vs/
 
+# local test output and reset snapshots
+tests/
+BeforeReset_*/
+TS3FixLauncher.exe
+
 # OS junk
 Thumbs.db
 desktop.ini
