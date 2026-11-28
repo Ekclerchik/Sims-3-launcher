@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -344,6 +345,45 @@ namespace TS3Fix
             }
         }
 
+        // skuversion.txt can disagree with the exe timestamp on Complete Edition
+        // repacks. S3SS patches by the timestamp, so both values belong in the log.
+        public static string VersionDetail(string gameRoot)
+        {
+            string file = Path.Combine(gameRoot, "Game", "Bin", "skuversion.txt");
+            string sku = "";
+            try
+            {
+                if (File.Exists(file))
+                    foreach (string line in File.ReadAllLines(file))
+                    {
+                        int p = line.IndexOf('=');
+                        if (p >= 0 && line.Substring(0, p).Trim().Equals("GameVersion", StringComparison.OrdinalIgnoreCase))
+                        {
+                            sku = line.Substring(p + 1).Trim();
+                            break;
+                        }
+                    }
+            }
+            catch { }
+            string exe = VersionString(gameRoot);
+            string s = FlavorNameFor(GetFlavor(gameRoot)) + (exe.Length > 0 ? " " + exe : "");
+            if (sku.Length > 0 && !string.Equals(sku, exe, StringComparison.OrdinalIgnoreCase))
+                s += "; skuversion.txt = " + sku + " (патчи по таймстемпу .exe)";
+            return s;
+        }
+
+        private static string FlavorNameFor(Flavor flavor)
+        {
+            switch (flavor)
+            {
+                case Flavor.Steam: return "Steam";
+                case Flavor.Retail: return "розница";
+                case Flavor.EA: return "EA App";
+                case Flavor.EA_Old: return "EA App (старая версия)";
+                default: return "неизвестная сборка";
+            }
+        }
+
         public static bool IsSteamCopy(string gameRoot)
         {
             return !string.IsNullOrEmpty(gameRoot) && gameRoot.IndexOf("steamapps", StringComparison.OrdinalIgnoreCase) >= 0;
@@ -364,7 +404,7 @@ namespace TS3Fix
             {
                 sb.AppendLine("Packs: " + Detector.ListPacks(game));
                 sb.AppendLine("Flavor: " + Detector.GetFlavor(game) + (Detector.IsSteamCopy(game) ? " (steam path)" : ""));
-                sb.AppendLine("Version: " + (Detector.VersionString(game) ?? ""));
+                sb.AppendLine("Version: " + Detector.VersionDetail(game));
                 string bin = Path.Combine(game, "Game", "Bin");
                 foreach (string f in new[] { "TS3.exe", "TS3W.exe", "Sims3SettingsSetter.asi", "wininet.dll", "d3d9.dll" })
                     sb.AppendLine(f + ": " + (File.Exists(Path.Combine(bin, f)) ? "yes" : "no"));
@@ -446,11 +486,12 @@ namespace TS3Fix
                 string smoothToml = Worker.Toml(false, false, true, true, false, false, true, true, Detector.Flavor.Steam);
                 sb.AppendLine("CHECK smooth world syntax: " + (TomlSyntaxOk(smoothToml) ? "OK" : "FAIL"));
                 sb.AppendLine("CHECK smooth world fps cap: " + (smoothToml.Contains("frameRateLimit = 120.0") ? "OK" : "FAIL"));
-                sb.AppendLine("CHECK smooth world tick rate: " + (smoothToml.Contains("tickRateLimit = 480.0") ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK 2x tick works with smooth world: " + (smoothToml.Contains("tickRateLimit = 960.0") ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK default tick stays 480: " + (Worker.Toml(false, false, false, false, false, false, false, true, Detector.Flavor.Steam).Contains("tickRateLimit = 480.0") ? "OK" : "FAIL"));
                 sb.AppendLine("CHECK inactive fps unlimited: " + (smoothToml.Contains("frameRateLimitInactive = -1.0") ? "OK" : "FAIL"));
                 sb.AppendLine("CHECK faster lot loading: " + (smoothToml.Contains("objectsPerLot = 16") && smoothToml.Contains("delayMs = 4") ? "OK" : "FAIL"));
-                sb.AppendLine("CHECK smooth world disables old caps: " + (!smoothToml.Contains("frameRateLimit = 0.0") && !smoothToml.Contains("tickRateLimit = 960.0") ? "OK" : "FAIL"));
-                sb.AppendLine("CHECK SmoothPatch skipped with S3SS precise: " + (!File.Exists(Path.Combine(user, "Mods", "Packages", "ld_SmoothPatch.package")) ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK smooth world disables fps unlock: " + (!smoothToml.Contains("frameRateLimit = 0.0") ? "OK" : "FAIL"));
+                sb.AppendLine("CHECK SmoothPatch installed with S3SS precise: " + (File.Exists(Path.Combine(user, "Mods", "Packages", "ld_SmoothPatch.package")) ? "OK" : "FAIL"));
 
 
                 string test2 = Path.Combine(baseDir, "SelfTestUnknown");
@@ -487,6 +528,14 @@ namespace TS3Fix
                     File.WriteAllBytes(Path.Combine(bin3, f), new byte[] { 1, 2, 3 });
                 File.WriteAllBytes(Path.Combine(pkg3, "ld_SmoothPatch.package"), new byte[] { 1, 2, 3 });
                 File.WriteAllText(Path.Combine(user3, "Options.ini"), "fullscreen = 1\n");
+                string s3ssDir3 = Path.Combine(user3, "S3SS");
+                Directory.CreateDirectory(s3ssDir3);
+                File.WriteAllText(Path.Combine(s3ssDir3, "S3SS_LOG.txt"),
+                    "[INFO] [Init] CreateDevice hook installed, waiting for game device\n" +
+                    "[INFO] [CPUOptimization] Installing...\n" +
+                    "[INFO] CPU optimization patch installed successfully\n" +
+                    "[INFO] [SmoothPatchPrecise] Successfully installed\n" +
+                    "[INFO] [BrokenPatch] Failed at 0x1234\n");
                 string marker = Path.Combine(user3, "TS3Fix_last_clean.txt");
                 File.WriteAllText(marker, "2020-01-01", new UTF8Encoding(false));
                 File.WriteAllText(Path.Combine(user3, "xcpt_test.txt"), "test crash\n");
@@ -502,7 +551,10 @@ namespace TS3Fix
                 cfg3.LaunchAfter = false;
                 cfg3.SafeMode = 3;
                 cfg3.TinyUI = false;
-                Worker.Apply(cfg3, s => { });
+                var log3 = new StringBuilder();
+                Worker.Apply(cfg3, s => log3.AppendLine(s));
+                sb.AppendLine("CHECK S3SS_LOG real result counted: " +
+                    (log3.ToString().Contains("встало 2, с ошибками 1") ? "OK" : "FAIL"));
 
                 bool staleRemoved = true;
                 foreach (string f in new[] { "Sims3SettingsSetter.asi", "wininet.dll", "d3d9.dll" })
@@ -546,6 +598,40 @@ namespace TS3Fix
                 string worldSrc4 = Path.Combine(Paths.WorkDir, "resources", "Worlds", "Sunset Valley.world");
                 if (File.Exists(worldSrc4))
                     sb.AppendLine("CHECK fixed world applied: " + (File.ReadAllText(Path.Combine(worldDir4, "Sunset Valley.world")) == File.ReadAllText(worldSrc4) ? "OK" : "FAIL"));
+
+                // Optional NRaas-style archive: any .package inside resources\NRaas
+                // must land in Mods\Packages. The test file is removed afterwards.
+                string test5 = Path.Combine(baseDir, "SelfTestOptional");
+                string bin5 = Path.Combine(test5, "Game", "Bin");
+                string user5 = Path.Combine(test5, "User");
+                if (Directory.Exists(test5)) Directory.Delete(test5, true);
+                Directory.CreateDirectory(bin5);
+                Directory.CreateDirectory(user5);
+                File.WriteAllBytes(Path.Combine(bin5, "TS3W.exe"), new byte[] { 1, 2, 3 });
+                File.WriteAllText(Path.Combine(user5, "Options.ini"), "fullscreen = 1\n");
+                string nrDir = Path.Combine(Paths.WorkDir, "resources", "NRaas");
+                Directory.CreateDirectory(nrDir);
+                string nrZip = Path.Combine(nrDir, "SelfTestNRaas.zip");
+                try
+                {
+                    using (var z = ZipFile.Open(nrZip, ZipArchiveMode.Create))
+                    using (var w = new StreamWriter(z.CreateEntry("SelfTestNRaas.package").Open()))
+                        w.Write("fake package");
+                    var cfg5 = new Settings(Path.Combine(test5, "TS3FixLauncher.ini"));
+                    cfg5.GamePath = test5;
+                    cfg5.UserPath = user5;
+                    cfg5.LaunchAfter = false;
+                    cfg5.Backup = false;
+                    cfg5.TinyUI = false;
+                    Worker.Apply(cfg5, s => { });
+                    string installed5 = Path.Combine(user5, "Mods", "Packages", "SelfTestNRaas.package");
+                    sb.AppendLine("CHECK optional mod from resources\\NRaas: " + (File.Exists(installed5) ? "OK" : "FAIL"));
+                }
+                finally
+                {
+                    try { File.Delete(nrZip); } catch { }
+                    try { if (Directory.GetFileSystemEntries(nrDir).Length == 0) Directory.Delete(nrDir); } catch { }
+                }
             }
             catch (Exception ex)
             {
@@ -989,9 +1075,9 @@ namespace TS3Fix
             ToggleRow(st, 0, 2, "Детали и свет", cfg.Quality, "Включает патчи S3SS для текстур, света и анимаций. Разрешение экрана не трогает", out cbQuality);
             ToggleRow(st, 1, 2, "Больше пикселей (4K)", cfg.Supersample, "Добавляет режимы 1440p/4K/5K/6K в меню игры. Для настоящего 4K задай Resolution=3840x2160 в TS3FixLauncher.ini — интерфейс станет мельче", out cbSupersample);
             ToggleRow(st, 0, 3, "Экономная графика", cfg.Economy, "Минимум текстур и света для слабого ноутбука. Перебивает «Детали и свет»", out cbEconomy);
-            ToggleRow(st, 1, 3, "Ровнее на 2× скорости", cfg.HighTick, "Обновляет мир чаще: 960 раз в секунду вместо 480. Меньше фризов на ускорении ×2", out cbHighTick);
+            ToggleRow(st, 1, 3, "Ровнее на 2× скорости", cfg.HighTick, "Обновляет мир чаще: 960 раз в секунду вместо 480. Меньше фризов на ускорении ×2. Работает и вместе с «Плавным миром»: 960 тиков ровно делятся на 120 кадров", out cbHighTick);
             ToggleRow(st, 0, 4, "Крупный интерфейс", cfg.TinyUI, "Увеличивает меню и шрифты через Tiny UI Fix. Размер задаётся строкой UIScale в TS3FixLauncher.ini", out cbTinyUI);
-            ToggleRow(st, 1, 4, "Плавный мир", cfg.SmoothCamera, "Всё сразу: ровные 120 кадров и 480 тиков, быстрая загрузка лотов и исправленный Sunset Valley.world из папки resources\\Worlds, если он там есть. Оригинал хранится в бэкапе. Перебивает «Снять лимит FPS» и «Ровнее на 2× скорости»", out cbSmoothWorld);
+            ToggleRow(st, 1, 4, "Плавный мир", cfg.SmoothCamera, "Всё сразу: ровные 120 кадров, быстрая загрузка лотов и исправленные .world из папки resources\\Worlds (Sunset Valley, IslaParadiso), если они там есть. Оригиналы хранятся в бэкапе. Перебивает только «Снять лимит FPS»", out cbSmoothWorld);
             options.Controls.Add(st);
 
             // Launch row.
@@ -1558,12 +1644,113 @@ namespace TS3Fix
             }
         }
 
+        // NRaas (Overwatch / ErrorTrap) cannot be downloaded from nraas.net by the
+        // launcher: the site gates downloads behind Cloudflare. If the user drops
+        // the zips into resources\NRaas, install their .package files automatically.
+        private static bool SameStream(Stream a, Stream b)
+        {
+            byte[] x, y;
+            using (var sha = SHA256.Create()) { x = sha.ComputeHash(a); y = sha.ComputeHash(b); }
+            return BitConverter.ToString(x) == BitConverter.ToString(y);
+        }
+
+        private static int EnsureOptionalMods(Settings cfg, string backupRoot, Logger log)
+        {
+            string dir = Path.Combine(Paths.WorkDir, "resources", "NRaas");
+            if (!Directory.Exists(dir)) return 0;
+            string dest = Path.Combine(cfg.UserPath, "Mods", "Packages");
+            Directory.CreateDirectory(dest);
+            int installed = 0;
+            var sources = new List<string>(Directory.GetFiles(dir, "*.zip"));
+            sources.AddRange(Directory.GetFiles(dir, "*.package"));
+            foreach (string src in sources)
+            {
+                try
+                {
+                    if (src.EndsWith(".package", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string name = Path.GetFileName(src);
+                        string target = Path.Combine(dest, name);
+                        if (File.Exists(target))
+                        {
+                            using (var a = File.OpenRead(src))
+                            using (var b = File.OpenRead(target))
+                                if (SameStream(a, b)) continue;
+                            File.Copy(target, Path.Combine(backupRoot, name), true);
+                        }
+                        File.Copy(src, target, true);
+                        log("  " + name + ": установлен из resources\\NRaas");
+                        installed++;
+                        continue;
+                    }
+                    using (var zip = ZipFile.OpenRead(src))
+                    {
+                        foreach (ZipArchiveEntry entry in zip.Entries)
+                        {
+                            if (!entry.FullName.EndsWith(".package", StringComparison.OrdinalIgnoreCase)) continue;
+                            string name = Path.GetFileName(entry.FullName);
+                            if (name.Length == 0) continue;
+                            string target = Path.Combine(dest, name);
+                            if (File.Exists(target))
+                            {
+                                using (var a = entry.Open())
+                                using (var b = File.OpenRead(target))
+                                    if (SameStream(a, b)) continue;
+                                File.Copy(target, Path.Combine(backupRoot, name), true);
+                            }
+                            using (var a = entry.Open())
+                            using (var b = File.Create(target))
+                                a.CopyTo(b);
+                            log("  " + name + ": установлен из " + Path.GetFileName(src));
+                            installed++;
+                        }
+                    }
+                }
+                catch (Exception ex) { log("  не удалось установить " + Path.GetFileName(src) + ": " + ex.Message); }
+            }
+            return installed;
+        }
+
         // ellacharmed's fixed worlds are optional: the user drops the patched
         // .world into resources\Worlds next to the launcher. The original is
         // always copied into the run's Backups folder before replacing it.
-        private static readonly string[] FixedWorldNames = { "Sunset Valley.world" };
+        // [0] is the real file name in the game; the rest are accepted names
+        // for the file the user drops into resources\Worlds.
+        private static readonly string[][] FixedWorlds = {
+            new[] { "Sunset Valley.world" },
+            new[] { "IslaParadiso.world", "Isla Paradiso.world" }
+        };
 
-        private static string FindFixedWorld(string name)
+        // Sunset Valley lives in the base game; Island Paradise keeps its world
+        // in EP10\GameData\Shared\NonPackaged\Worlds.
+        private static string[] WorldDirs(string game)
+        {
+            var dirs = new List<string>();
+            string main = Path.Combine(game, "GameData", "Shared", "NonPackaged", "Worlds");
+            if (Directory.Exists(main)) dirs.Add(main);
+            try
+            {
+                foreach (string d in Directory.GetDirectories(game))
+                {
+                    if (!Path.GetFileName(d).StartsWith("EP", StringComparison.OrdinalIgnoreCase)) continue;
+                    string p = Path.Combine(d, "GameData", "Shared", "NonPackaged", "Worlds");
+                    if (Directory.Exists(p) && !dirs.Contains(p)) dirs.Add(p);
+                }
+            }
+            catch { }
+            return dirs.ToArray();
+        }
+
+        private static string BackupWorldName(string game, string dir, string name)
+        {
+            if (string.Equals(dir, Path.Combine(game, "GameData", "Shared", "NonPackaged", "Worlds"), StringComparison.OrdinalIgnoreCase))
+                return name;
+            string rel = dir.StartsWith(game, StringComparison.OrdinalIgnoreCase)
+                ? dir.Substring(game.Length).TrimStart('\\').Replace('\\', '_') : Path.GetFileName(dir);
+            return string.IsNullOrEmpty(rel) ? name : rel + "_" + name;
+        }
+
+        private static string FindFixedWorld(string[] names)
         {
             string[] dirs = {
                 Path.Combine(Paths.WorkDir, "resources", "Worlds"),
@@ -1571,10 +1758,11 @@ namespace TS3Fix
                 Path.Combine(Paths.WorkDir, "resources")
             };
             foreach (string dir in dirs)
-            {
-                string p = Path.Combine(dir, name);
-                if (File.Exists(p)) return p;
-            }
+                foreach (string name in names)
+                {
+                    string p = Path.Combine(dir, name);
+                    if (File.Exists(p)) return p;
+                }
             return null;
         }
 
@@ -1587,26 +1775,30 @@ namespace TS3Fix
 
         private static bool EnsureFixedWorlds(string game, string backupDir, Logger log)
         {
-            string worlds = Path.Combine(game, "GameData", "Shared", "NonPackaged", "Worlds");
-            if (!Directory.Exists(worlds)) return false;
+            string[] worlds = WorldDirs(game);
+            if (worlds.Length == 0) return false;
 
             bool applied = false, found = false;
-            foreach (string name in FixedWorldNames)
+            foreach (string[] world in FixedWorlds)
             {
-                string src = FindFixedWorld(name);
+                string src = FindFixedWorld(world);
                 if (src == null) continue;
                 found = true;
-                string dest = Path.Combine(worlds, name);
-                if (!File.Exists(dest)) continue;
-                if (Sha256(src) == Sha256(dest))
+                foreach (string dir in worlds)
                 {
-                    log("  " + name + ": уже исправленный");
-                    continue;
+                    string dest = Path.Combine(dir, world[0]);
+                    if (!File.Exists(dest)) continue;
+                    if (Sha256(src) == Sha256(dest))
+                    {
+                        log("  " + world[0] + ": уже исправленный");
+                        continue;
+                    }
+                    string backupName = BackupWorldName(game, dir, world[0]);
+                    File.Copy(dest, Path.Combine(backupDir, backupName), true);
+                    File.Copy(src, dest, true);
+                    log("  " + world[0] + ": заменён на исправленный (оригинал в бэкапе)");
+                    applied = true;
                 }
-                File.Copy(dest, Path.Combine(backupDir, name), true);
-                File.Copy(src, dest, true);
-                log("  " + name + ": заменён на исправленный (оригинал в бэкапе)");
-                applied = true;
             }
             if (!found) log("  исправленный .world не найден в resources\\Worlds — подмена пропущена");
             return applied;
@@ -1617,28 +1809,30 @@ namespace TS3Fix
         // file it replaces, so the copy there is the original.
         private static bool RestoreFixedWorlds(string game, Logger log)
         {
-            string worlds = Path.Combine(game, "GameData", "Shared", "NonPackaged", "Worlds");
+            string[] worlds = WorldDirs(game);
             string root = Paths.BackupDir;
-            if (!Directory.Exists(worlds) || !Directory.Exists(root)) return false;
+            if (worlds.Length == 0 || !Directory.Exists(root)) return false;
 
             string[] dirs = Directory.GetDirectories(root);
             Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
             bool restored = false;
-            foreach (string name in FixedWorldNames)
-            {
-                string dest = Path.Combine(worlds, name);
-                if (!File.Exists(dest)) continue;
-                for (int i = dirs.Length - 1; i >= 0; i--)
+            foreach (string[] world in FixedWorlds)
+                foreach (string dir in worlds)
                 {
-                    string orig = Path.Combine(dirs[i], name);
-                    if (!File.Exists(orig)) continue;
-                    if (Sha256(orig) == Sha256(dest)) break;
-                    File.Copy(orig, dest, true);
-                    log("  " + name + ": возвращён оригинал из бэкапа");
-                    restored = true;
-                    break;
+                    string dest = Path.Combine(dir, world[0]);
+                    if (!File.Exists(dest)) continue;
+                    string backupName = BackupWorldName(game, dir, world[0]);
+                    for (int i = dirs.Length - 1; i >= 0; i--)
+                    {
+                        string orig = Path.Combine(dirs[i], backupName);
+                        if (!File.Exists(orig)) continue;
+                        if (Sha256(orig) == Sha256(dest)) break;
+                        File.Copy(orig, dest, true);
+                        log("  " + world[0] + ": возвращён оригинал из бэкапа");
+                        restored = true;
+                        break;
+                    }
                 }
-            }
             return restored;
         }
 
@@ -1914,10 +2108,10 @@ namespace TS3Fix
                 s.AppendLine("  RefPackDecompressor, Mimalloc, OversizedThreadStackFix, CPUOptimization,");
                 s.AppendLine("  CreateFileRandomAccess, TimerOptimization, StartupWarningDialogFix, ExpandedCrashLogs,");
                 s.AppendLine("  StoreFeaturedItemsDisablePatch, LotStreamingOptimizations, GCFinalizeThrottle, GCTryToCollect");
-                s.AppendLine("SmoothPatchPrecise — включён (tickRate=" + (cfg.SmoothCamera ? "480" : cfg.HighTick ? "960" : "480")
+                s.AppendLine("SmoothPatchPrecise — включён (tickRate=" + (cfg.HighTick ? "960" : "480")
                     + ", frameRateLimit=" + (cfg.SmoothCamera ? "120" : cfg.UnlockFps ? "0" : "60") + ")");
                 s.AppendLine("Плавный мир — " + (cfg.SmoothCamera
-                    ? "включён: ровные 120 FPS, 480 тиков, AdaptiveWait, быстрая загрузка лотов, исправленный .world если есть"
+                    ? "включён: ровные 120 FPS, " + (cfg.HighTick ? "960" : "480") + " тиков, AdaptiveWait, быстрая загрузка лотов, исправленные .world если есть"
                     : "выключен"));
                 s.AppendLine("Патчи качества — " + (cfg.Quality && !cfg.Economy
                     ? "включены: AnimationBlendPatch, BradyBunchBegone, GCStopWorld, LightingQualityPatch, SplitLevelLightingFix, UncompressedLotTexturesPatch, UncompressedSimTexturesPatch"
@@ -1932,13 +2126,13 @@ namespace TS3Fix
                 s.AppendLine("Патчи качества — " + (cfg.Quality && !cfg.Economy
                     ? "включены: AnimationBlendPatch, BradyBunchBegone, GCStopWorld, SplitLevelLightingFix, UncompressedLotTexturesPatch, UncompressedSimTexturesPatch"
                     : "выключены"));
-                s.AppendLine("SmoothPatchPrecise — включён (tickRate=" + (cfg.SmoothCamera ? "480" : cfg.HighTick ? "960" : "480")
+                s.AppendLine("SmoothPatchPrecise — включён (tickRate=" + (cfg.HighTick ? "960" : "480")
                     + ", frameRateLimit=" + (cfg.SmoothCamera ? "120" : cfg.UnlockFps ? "0" : "60") + ")");
                 s.AppendLine("Плавный мир — " + (cfg.SmoothCamera ? "включён (настройки тайминга, .world не трогается)" : "выключен"));
                 s.AppendLine("Адресные патчи выключены: Mimalloc, CPUOptimization, LightingQualityPatch, TimerOptimization, AdaptiveWait, ResolutionSpoofer, SmoothPatchClassic");
             }
             s.AppendLine("Всегда: Ultimate ASI Loader (wininet.dll), Large Address Aware");
-            s.AppendLine("ld_SmoothPatch.package: только без SmoothPatchPrecise из S3SS (иначе хуки таймера дублируются)");
+            s.AppendLine("ld_SmoothPatch.package: ставится вместе с SmoothPatchPrecise (CAS/Create-A-Style/стройка; рекомендация автора S3SS)");
             s.AppendLine("DXVK 3.1.1 — " + (cfg.Dxvk ? "включён (d3d9.dll)" : "выключен"));
             s.AppendLine("Tiny UI Fix 1.5.3 — " + (cfg.TinyUI && cfg.SafeMode == 0 && cfg.UIScale > 1.001
                 ? "включён, масштаб " + cfg.UIScale.ToString("R", CultureInfo.InvariantCulture)
@@ -1960,8 +2154,9 @@ namespace TS3Fix
         {
             // A fixed frame rate gives even frame times; "unlimited" on a high-refresh
             // monitor makes the game present frames at an uneven pace, which reads as
-            // a ragged/torn world. 120 is exactly half of 240 Hz and divides 480 TPS.
-            int tickRate = smoothCamera ? 480 : (highTick ? 960 : 480);
+            // a ragged/torn world. 120 is exactly half of 240 Hz; both 480 and 960
+            // TPS divide evenly into it, so the 2x-speed option can stay effective.
+            int tickRate = highTick ? 960 : 480;
             int frameRate = smoothCamera ? 120 : (unlockFps ? 0 : 60);
             var s = new StringBuilder();
             s.AppendLine("# Generated by TS3FixLauncher - не редактировать вручную");
@@ -2057,6 +2252,45 @@ namespace TS3Fix
 
         private static string CleanMarker(string userDir) { return Path.Combine(userDir, "TS3Fix_last_clean.txt"); }
 
+        // S3SS writes the real result of every patch into S3SS_LOG.txt. Counting it
+        // is the only reliable way to say "9 of 12 patches actually installed"
+        // instead of just listing what the generated TOML asked for.
+        private static string S3ssStatus(string userDir)
+        {
+            string p = Path.Combine(userDir, "S3SS", "S3SS_LOG.txt");
+            if (!File.Exists(p)) return "S3SS_LOG.txt ещё нет — проверка появится после первого запуска игры";
+            var ok = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var bad = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                foreach (string line in File.ReadLines(p))
+                {
+                    string tag = null;
+                    foreach (Match m in Regex.Matches(line, @"\[([^\]]+)\]"))
+                    {
+                        string t = m.Groups[1].Value;
+                        if (t != "INFO" && t != "WARN" && t != "ERROR" && t != "DEBUG") tag = t;
+                    }
+                    string low = line.ToLowerInvariant();
+                    bool success = !low.Contains("hook installed") &&
+                        (low.Contains("successfully installed") || low.Contains("installed successfully")
+                         || low.Contains("installed at 0x") || Regex.IsMatch(low, @"\binstalled\s*$"));
+                    if (success)
+                    {
+                        // The CPU patch logs its result without a [Tag] on that line.
+                        if (tag == null && low.Contains("cpu optimization")) tag = "CPUOptimization";
+                        if (tag != null) ok.Add(tag);
+                    }
+                    else if (low.Contains("failed") || low.Contains("not found") || low.Contains("error"))
+                        bad.Add(tag ?? "?");
+                }
+            }
+            catch (Exception ex) { return "не удалось прочитать S3SS_LOG.txt: " + ex.Message; }
+            string s = "S3SS по прошлому запуску: встало " + ok.Count + ", с ошибками " + bad.Count;
+            if (bad.Count > 0) s += " (" + string.Join(", ", bad) + ")";
+            return s;
+        }
+
         private static bool NeedCacheClean(string userDir)
         {
             string raw = "";
@@ -2097,7 +2331,7 @@ namespace TS3Fix
 
             log("Игра: " + game);
             log("Пользователь: " + user);
-            log("Версия: " + flavor);
+            log("Версия: " + Detector.VersionDetail(game));
             log("DLC: " + Detector.ListPacks(game));
 
             Directory.CreateDirectory(backupRoot);
@@ -2167,21 +2401,23 @@ namespace TS3Fix
                 UpdateOptions(user, cfg.Borderless, cfg.Resolution, cfg.Economy, log);
                 EnsureGpuEntry(gameBin, user, backupRoot, log);
             }
-            // S3SS SmoothPatchPrecise replaces Lazy Duchess' patch. Running both
-            // duplicates timer hooks and stutters at lot/camera boundaries.
-            bool preciseActive = cfg.SafeMode < 1;
-            if (cfg.SafeMode >= 3 || preciseActive)
+            // Upstream S3SS explicitly recommends keeping the original Smooth Patch
+            // package: the ASI handles frame/tick pacing, while the package fixes
+            // CAS clothes loading, Create-A-Style and Build/Buy catalogue lag.
+            bool smoothPatchInstalled = false;
+            if (cfg.SafeMode >= 3)
             {
-                log(preciseActive
-                    ? "ld_SmoothPatch.package не ставится: активен SmoothPatchPrecise из S3SS"
-                    : "SafeMode: ld_SmoothPatch.package не ставится");
+                log("SafeMode: ld_SmoothPatch.package не ставится");
                 RemoveInstalled(Path.Combine(user, "Mods", "Packages", "ld_SmoothPatch.package"), backupRoot, "Smooth Patch", log);
             }
             else
             {
-                log("Пакет Smooth Patch:");
+                log("Пакет Smooth Patch (CAS, одежда, стройка):");
                 EnsureSmoothPatchPackage(user, backupRoot, log);
+                smoothPatchInstalled = true;
             }
+
+            int nraas = cfg.SafeMode < 1 ? EnsureOptionalMods(cfg, backupRoot, log) : 0;
 
             bool worldFixed = false;
             if (!cfg.SmoothCamera)
@@ -2217,11 +2453,14 @@ namespace TS3Fix
 
             EnsureTinyUi(cfg, log);
 
+            string s3ss = S3ssStatus(user);
+            log(s3ss);
+
             string readme = Path.Combine(user, "TS3Fix_что_сделано.txt");
             bool supported = flavor == Detector.Flavor.Steam || flavor == Detector.Flavor.Retail || flavor == Detector.Flavor.EA;
             var report = new StringBuilder();
             report.AppendLine("Лаунчер TS3Fix применил:");
-            report.AppendLine("- версия игры: " + flavor);
+            report.AppendLine("- версия игры: " + Detector.VersionDetail(game));
             report.AppendLine("- режим: SafeMode " + cfg.SafeMode + (cfg.SafeMode == 0 ? " (все компоненты)" : " (часть компонентов отключена)"));
             if (cfg.SafeMode >= 1)
                 report.AppendLine("- S3SS и Ultimate ASI Loader: не установлены/удалены");
@@ -2239,14 +2478,14 @@ namespace TS3Fix
                 report.AppendLine("- Tiny UI Fix 1.5.3: масштаб интерфейса " + cfg.UIScale.ToString("R", CultureInfo.InvariantCulture) + " (Mods\\TinyUIFix\\tiny-ui-fix.package)");
             if (cfg.Economy && cfg.SafeMode < 4) report.AppendLine("- эконом-графика в Options.ini (слабый ноут)");
             if (cfg.SmoothCamera && cfg.SafeMode < 1)
-                report.AppendLine("- плавный мир: 120 FPS, 480 тиков, AdaptiveWait, лоты грузятся по 16 объектов за 4 мс" + (worldFixed ? ", исправленный .world" : ""));
+                report.AppendLine("- плавный мир: 120 FPS, " + (cfg.HighTick ? "960" : "480") + " тиков, AdaptiveWait, лоты грузятся по 16 объектов за 4 мс" + (worldFixed ? ", исправленные .world" : ""));
             else if (cfg.HighTick && cfg.SafeMode < 1) report.AppendLine("- тикрейт 960 вместо 480 (при 2х скорости)");
-            if (preciseActive) report.AppendLine("- ld_SmoothPatch.package: не установлен/удалён (SmoothPatchPrecise из S3SS уже делает эту работу)");
-            else if (cfg.SafeMode < 3) report.AppendLine("- ld_SmoothPatch.package в Mods\\Packages (CAS, одежда, строительство)");
-            else report.AppendLine("- ld_SmoothPatch.package: не установлен/удалён");
-            if (worldFixed) report.AppendLine("- Sunset Valley.world: исправленная версия (оригинал в бэкапе)");
-            else if (!cfg.SmoothCamera) report.AppendLine("- Sunset Valley.world: «Плавный мир» выключен, стоковый файл возвращён из бэкапа");
-            if (cfg.SafeMode < 1) report.AppendLine("- настройки S3SS в " + toml);
+            if (smoothPatchInstalled) report.AppendLine("- ld_SmoothPatch.package в Mods\\Packages (CAS, одежда, стройка; ставится и вместе с S3SS — рекомендация автора S3SS)");
+            else report.AppendLine("- ld_SmoothPatch.package: не установлен/удалён (SafeMode)");
+            if (nraas > 0) report.AppendLine("- NRaas: пакетов из resources\\NRaas установлено " + nraas + " (Overwatch/ErrorTrap)");
+            if (worldFixed) report.AppendLine("- исправленные .world: Sunset Valley / IslaParadiso (оригиналы в бэкапе)");
+            else if (!cfg.SmoothCamera) report.AppendLine("- .world: «Плавный мир» выключен, стоковые файлы возвращены из бэкапа");
+            if (cfg.SafeMode < 1) report.AppendLine("- настройки S3SS в " + toml + "; " + s3ss);
             else report.AppendLine("- S3SS.toml: не изменялся");
             if (cleaned) report.AppendLine("- кэши очищены автоматически (копии в бэкапе)");
             if (cfg.Backup) report.AppendLine("- бэкап в " + backupRoot + " (сейвы, Options.ini, логи вылетов; хранятся последние 5 копий)");
