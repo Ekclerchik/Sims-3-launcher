@@ -1,8 +1,18 @@
-# generated launcher files
+# launcher runtime files and local data
 TS3FixLauncher.ini
 TS3FixLauncher.log
+TS3FixLauncher.exe
+TS3Fix_check.txt
+TS3Fix_selftest.txt
 Backups/
+BeforeReset_*/
 TinyUIFix/
+tests/
+
+# user-supplied mods and patched worlds: keep locally, never commit
+resources/NRaas/
+resources/Worlds/*.world
+!resources/Worlds/PUT_PATCHED_WORLD_HERE.txt
 
 # build artifacts
 source/bin/
@@ -10,13 +20,23 @@ source/obj/
 *.pdb
 *.user
 *.suo
-.vs/
+*.userosscache
+*.sln.docstates
 
-# local test output and reset snapshots
-tests/
-BeforeReset_*/
-TS3FixLauncher.exe
+# editor / IDE junk
+.vs/
+.vscode/
+.idea/
+__pycache__/
+*.pyc
 
 # OS junk
 Thumbs.db
+thumbs.db
 desktop.ini
+Desktop.ini
+.DS_Store
+~$*
+*.tmp
+*.bak
+*~
