@@ -39,7 +39,7 @@
 - Патченные `.world` из `resources\Worlds` (Sunset Valley; Isla Paradiso только с EP10): оригинал в бэкап, возврат по истории бэкапов при выключении галочки.
 - Кэши чистятся только после нового `xcpt*.txt`; в лог попадает реальный результат из `S3SS_LOG.txt`.
 
-Внутри exe как ресурсы: `Sims3SettingsSetter.asi` 1.6.3, `wininet.dll` (Ultimate ASI Loader), `d3d9.dll` (DXVK 3.1.1), `ld_SmoothPatch.package`. Копии — в `resources\`.
+Внутри exe как ресурсы: `Sims3SettingsSetter.asi` 1.6.3, `wininet.dll` (Ultimate ASI Loader), `d3d9.dll` (DXVK 3.1.1), `ld_SmoothPatch.package`. Копии — в `resources\`. Наш `.asi` **пересобран**: снят запрет `Unknown` в `IsVersionSupported()`, поэтому патчи с проверенными сигнатурами пробуют работать и на незнакомой версии игры; текст предупреждения в логе тоже наш.
 
 ## Если падает
 
@@ -50,4 +50,4 @@
 - `build.bat /nolaunch` — собрать корневой exe из `source\*.cs` (`csc.exe` .NET Framework 4.0.30319, без интернета). `build.bat --check` — с аргументом.
 - F5 из VS Code: нужен .NET SDK 8+, сборка идёт без NuGet в `source\bin\Debug\net48\`.
 - `TS3FixLauncher.exe --check` → `tests\TS3Fix_check.txt`: пути, версия, DLC, файлы.
-- `TS3FixLauncher.exe --selftest` → `tests\TS3Fix_selftest.txt`: проверки TOML, FPS/тиков, LOD, `highdetaillots`, `lastdevice`, разрешения, `.world`, SafeMode и кэшей. 
+- `TS3FixLauncher.exe --selftest` → `tests\TS3Fix_selftest.txt`: проверки TOML, FPS/тиков, LOD, `highdetaillots`, `lastdevice`, разрешения, `.world`, SafeMode и кэшей.
