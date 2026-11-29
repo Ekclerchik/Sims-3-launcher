@@ -5,7 +5,7 @@ import tomllib
 root = pathlib.Path(__file__).resolve().parents[2]
 failed = False
 
-for name in ("SelfTest", "SelfTestUnknown"):
+for name in ("SelfTest", "SelfTestUnknown", "SelfTestSmooth"):
     path = root / "tests" / name / "User" / "S3SS" / "S3SS.toml"
     try:
         with path.open("rb") as f:

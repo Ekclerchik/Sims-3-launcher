@@ -7,14 +7,22 @@ class SmoothPatchClassic : public OptimizationPatch {
     std::vector<PatchHelper::PatchLocation> patchedLocations;
     int customTPS = 500;
 
+    // The patch hardcodes an integer sleep in milliseconds, so the shortest
+    // representable delay is 1ms = 1000 TPS. Clamp old configs that asked for more.
+    int EffectiveTps() const {
+        if (customTPS < -1) return -1; // any negative value means uncapped
+        if (customTPS > 1000) return 1000; // 1ms is the shortest integer sleep
+        return customTPS;
+    }
+
     int CalculateMSPT() const {
         if (customTPS <= 0) return customTPS; // Special modes: 0 = system, -1 = uncapped
-        return 1000 / customTPS;
+        return 1000 / EffectiveTps();
     }
 
   public:
     SmoothPatchClassic() : OptimizationPatch("SmoothPatchClassic", nullptr) {
-        RegisterIntSetting(&customTPS, "customTPS", 500, -1, 2000, "TPS (Ticks Per Second, 0 = system default, -1 = uncapped)", {}, SettingUIType::InputBox);
+        RegisterIntSetting(&customTPS, "customTPS", 500, -1, 1000, "TPS (Ticks Per Second, 0 = system default, -1 = uncapped; max 1000 = 1ms sleep)", {}, SettingUIType::InputBox);
     }
 
     bool Install() override {
@@ -22,6 +30,12 @@ class SmoothPatchClassic : public OptimizationPatch {
 
         lastError.clear();
         LOG_INFO("[SmoothPatchClassic] Installing...");
+
+        if (customTPS > 1000 || customTPS < -1) {
+            LOG_WARNING("[SmoothPatchClassic] " + std::to_string(customTPS) +
+                        " TPS вне диапазона [-1, 1000], используется " +
+                        std::to_string(EffectiveTps()) + " TPS");
+        }
 
         HMODULE hModule = GetModuleHandle(NULL);
         BYTE* baseAddr;
@@ -73,7 +87,7 @@ class SmoothPatchClassic : public OptimizationPatch {
         } else if (mspt == 0) {
             modeDesc = "system default (0ms sleep)";
         } else {
-            modeDesc = std::to_string(customTPS) + " TPS, " + std::to_string(mspt) + "ms sleep per tick";
+            modeDesc = std::to_string(EffectiveTps()) + " TPS, " + std::to_string(mspt) + "ms sleep per tick";
         }
         LOG_INFO("[SmoothPatchClassic] Successfully installed (" + std::to_string(patchCount) + " locations patched, " + modeDesc + ")");
         return true;

@@ -1,192 +1,46 @@
-# sims3 launcher
+# TS3FixLauncher
 
-Один переносимый `TS3FixLauncher.exe` для The Sims 3. Установщик не нужен: патчи применяются заново при каждом нажатии «Играть».
+Портативный лаунчер для The Sims 3: один `TS3FixLauncher.exe`, без установки. **«Играть»** — единственное действие: применяет настройки и сразу запускает игру.
 
-## Требования
+## Старт
 
-- Windows с .NET Framework 4.x (Win10/11 — уже встроен).
-- Установленная игра: Steam, репак или EA App.
-- Права на запись в папку игры и в `Документы\Electronic Arts\The Sims 3`.
-- Для DXVK — Vulkan-драйвер видеокарты. Если его нет, сними галочку `DXVK`.
-- Для «крупного интерфейса» — PowerShell 5.1 и .NET 4.7.1+ (в Win10/11 уже есть); первая генерация пакета занимает до нескольких минут.
+1. Запустить exe, проверить папки **игра / пользователь** 
+2. Нажать **«Играть»**.
+3. **«Лог»** в шапке открывает `TS3FixLauncher.log`: что лаунчер изменил и нашёл за запуск.
 
-exe можно положить куда угодно, но **не в `Program Files`** — рядом создаются `TS3FixLauncher.ini` и папка `Backups`. Windows может ругаться на неподписанный файл: «Подробнее» → «Запустить всё равно».
-
-## Как пользоваться
-
-1. Запустить exe.
-2. Проверить папки: **игра**, **пользователь**, **сейвы**, **бэкапы**. У каждой строки одна кнопка **«...»**: открыть папку в Проводнике; у первых двух там же пункт «выбрать...». Первые две папки находятся автоматически.
-3. Нажать зелёную кнопку **«Играть»**: всё применяется само и игра сразу запускается.
-
-Тема берётся из Windows при запуске: тёмная или светлая — как у системы (`AppsUseLightTheme`).
-
-Окно простое: сверху короткий статус и кнопка **«Лог»**, две ровные группы `Папки` и `Настройки`, внизу одна зелёная кнопка **«Играть»**. У каждого переключателя в «Настройках» справа стоит значок **i** — наведи на него, чтобы прочитать, что именно делает опция. Лишних кнопок и строк на экране нет.
-
-Вид обновлён без тяжёлых библиотек: группы рисуются плоскими панелями с тонкой рамкой вместо «утюга» Windows, все кнопки скруглённые с плавными краями, **«Играть»** подсвечивается при наведении. Углы закрашиваются цветом карточки — чёрных треугольников нет. Это обычный WinForms + `System.Drawing`: ни WPF, ни внешних UI-библиотек. Две маленькие картинки (`info.png` и `app.ico`) лежат в корне папки и встраиваются в exe, поэтому другу достаточно одного файла.
-
-- **статус** — например `версия: Steam 1.67.2.024037`. Зелёный — версия распознана, красный — версия неизвестна, но включены патчи по сигнатурам, серый — папка игры не выбрана. Наведение показывает полный список включённых патчей по именам;
-- **результат** — зелёное «патчи применены, игра запущена» или красная **ОШИБКА** с текстом проблемы. Ошибка дублируется окном Windows.
-
-Кнопка **«лог»** открывает `TS3FixLauncher.log` в Блокноте. Если файла ещё нет, он создаётся с пометкой «лог пока пуст»; если открыть не удалось, причина пишется в строке результата. Туда попадает дата, пути, версия, полный перечень включённых патчей и всё, что лаунчер сделал за запуск. Файл перезаписывается при каждом нажатии **«Играть»** и лежит рядом с exe.
-
-Подсказки при наведении есть у всех строк и кнопок, включая статус (там полный список патчей). Переключатели — обычные кнопки `● / ○` в две колонки; у каждой строки справа маленький значок **i** с короткой подсказкой. Кнопки `...` во всех строках папок имеют фиксированный размер 28×24, поэтому последняя строка не отличается от остальных.
-
-Номер версии берётся из `Game\Bin\skuversion.txt` (если его нет — из `code_version.txt`, затем из известного таймстемпа). Версия также пишется в отчёт `--check`.
-
-## Что лежит внутри exe
-
-Внедрено как ресурсы, извлекается при каждом запуске:
-
-| Ресурс | Размер | Куда кладётся |
-|---|---|---|
-| `Sims3SettingsSetter.asi` 1.6.3 | 1,6 МБ | `Game\Bin` |
-| `wininet.dll` (Ultimate ASI Loader) | 8,8 МБ | `Game\Bin` |
-| `d3d9.dll` (DXVK 3.1.1) | 7,9 МБ | `Game\Bin` |
-| `ld_SmoothPatch.package` | 46 КБ | `Mods\Packages` |
-
-Копии этих файлов для пересборки лежат в `resources\`.
-
-## Структура папки
-
-```
-Sims-3 launcher/
-├─ TS3FixLauncher.exe   готовый лаунчер — можно кидать только его
-├─ TS3FixLauncher.ini   настройки (создаётся сам)
-├─ TS3FixLauncher.log   лог последнего запуска (создаётся сам)
-├─ README.md            этот файл
-├─ build.bat            собрать из source\Launcher.cs и открыть лаунчер
-├─ Reset_to_default.bat откат всех изменений лаунчера для A/B-сравнения
-├─ Backups\             бэкапы сейвов и изменённых файлов
-├─ resources\           бинарники для пересборки exe, Worlds\, NRaas\
-├─ source\              Launcher.cs, TS3FixLauncher.csproj, S3SS (patchsrc\, S3SS\)
-├─ tools\               вспомогательные скрипты (python\, screens.ps1)
-├─ tests\               SelfTest\, SelfTestUnknown\, SelfTestDisable\, отчёты --check/--selftest
-├─ app.ico, info.png    иконки, встроенные в exe
-└─ .gitignore, LICENSE
-```
-
-Другу достаточно одного `TS3FixLauncher.exe`: остальные папки нужны только для разработки.
-
-Если игра падает сразу после запуска (код `0xC0000409` в логе), добавь в `TS3FixLauncher.ini` строку `SafeMode=1` и поднимай уровень, пока не найдёшь виновника:
-
-| Уровень | Что отключается сверх предыдущего |
-|---|---|
-| `1` | `.asi`, ASI-загрузчик, сгенерированный `tiny-ui-fix.package` (уже установленные `.asi`/`wininet.dll` удаляются с копией в бэкап); `S3SS.toml` остаётся на месте, но без `.asi` не работает |
-| `2` | ещё DXVK (`d3d9.dll` удаляется с копией в бэкап) |
-| `3` | ещё `ld_SmoothPatch.package` и подмена `.world` (удаляется автоматически, копия в бэкапе) |
-| `4` | ещё LAA, `Options.ini`, `GraphicsCards.sgr` и чистка кэшей — остаются только бэкап и запуск |
-
-`ld_SmoothPatch.package` ставится **всегда, включая `SmoothPatchPrecise`**: автор S3SS прямо рекомендует оставлять оригинальный пакет — ASI отвечает за тайминги, а пакет чинит загрузку одежды в CAS, Create-A-Style и каталог стройки. Удаляется только на `SafeMode >= 3`.
-
-Если падает даже на `SafeMode=4`, проблема в самой сборке игры или железе, а не в лаунчере. В лог автоматически попадают первые строки свежего `xcpt*.txt`. Лаунчер также считает реальный результат из `S3SS\S3SS_LOG.txt` и пишет в лог, сколько патчей **фактически встало** («S3SS по прошлому запуску: встало N, с ошибками M»).
-
-### Жалобы из теста и что с ними сделано
-
-- **CAS/одежда/стройка фризит.** Главное лечение — `ld_SmoothPatch.package`: он грузит одежду при прокрутке, а не пачками, и чинит утечки каталога Build/Buy. Раньше лаунчер его удалял при активном S3SS — ошибка; теперь пакет ставится всегда. Дополнительно работают `LotStreamingOptimizations`, `GCFinalizeThrottle` и `GCTryToCollect`.
-- **Фриз на 2× скорости.** Переключатель «Ровнее на 2× скорости» теперь **не перебивается** «Плавным миром»: 960 тиков ровно делятся на 120 кадров. Если фриз остаётся — это почти всегда застрявший сим; в игре `Ctrl+Shift+C` → `resetSim *`, либо NRaas Overwatch делает это сам.
-- **Мир замирает, а деревья/plumbob двигаются.** Это застрявший сим или битую маршрутизацию. Помогают `resetSim *`, NRaas Overwatch/ErrorTrap и исправленные `.world`. Кэши миниатюр и мира намеренно **не** чистятся планово: игра иначе заново компилирует текстуры лотов при каждом запуске. Чистка идёт только после свежего `xcpt*.txt`.
-- **Isla Paradiso.** Стоковый мир лагает из-за маршрутов у прибрежных лотов и домов на воде. Лаунчер умеет подменять `IslaParadiso.world` исправленной версией из `resources\Worlds` (см. п. 9 ниже). Дополнительно в самом городе нужно удалить три порта: `Pretty Port`, `Port Pescado` и `Port Pleasant` — через `Ctrl+Shift+C`, `testingcheatsenabled true`, `enablelotlocking true`, затем снять замок с порта и снести его бульдозером вместе с пустым лотом. Полная инструкция и исправленный файл: modthesims.info/d/514909. Если фриз каждые 2–3 секунды идёт именно от домов на воде, поставь ещё `fp.houseboatfix.package` (github.com/FoulPlay/houseboatfix, релиз `v1.0.0.1a-testing`): для него нужны Mono Patcher 0.3.0 от Lazy Duchess и Mod Framework с MTS. Лаунчер не ставит их сам — это скрипт-моды, и при ошибке они ломают загрузку мира целиком.
-- **NRaas Overwatch / ErrorTrap.** `nraas.net` отдаёт 403 отсюда, поэтому лаунчер не скачивает их сам. Положи архивы в `resources\NRaas\` рядом с exe — при нажатии «Играть» он достанет из них все `.package` в `Mods\Packages`, заменит только свои файлы и сохранит старые копии в `Backups`. ErrorTrap бери под свою сборку: `P167_V100_Steam` для Steam 1.67, `P167_V100` для репака 1.67, `P169_V100` для EA App 1.69.
-- В генерируемом `S3SS.toml` включены `Mimalloc`, `OversizedThreadStackFix`, `RefPackDecompressor` и `LotStreamingOptimizations` — без них потоки распаковки захлёбываются и дают статтеры.
-- Адресные патчи S3SS привязаны к Steam 1.67; на других версиях лаунчер использует патчи по сигнатурам. После запуска проверь `S3SS_LOG.txt`: лаунчер теперь сам считает, сколько патчей встало на самом деле.
-
-### Пересборка
-
-Из корня папки лаунчера:
-
-```
-C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe /nologo /target:winexe /out:TS3FixLauncher.exe /resource:resources\Sims3SettingsSetter.asi,TS3Fix.Sims3SettingsSetter.asi /resource:resources\wininet.dll,TS3Fix.wininet.dll /resource:resources\d3d9.dll,TS3Fix.d3d9.dll /resource:resources\ld_SmoothPatch.package,TS3Fix.ld_SmoothPatch.package /resource:resources\tiny-ui-fix-for-ts3.zip,TS3Fix.TinyUI.zip /resource:resources\s3pi.zip,TS3Fix.DBPF.zip /resource:info.png,TS3Fix.Info /resource:app.ico,TS3Fix.AppIcon /r:System.Windows.Forms.dll /r:System.Drawing.dll source\Launcher.cs
-```
-
-Проще всего: двойной клик по `build.bat` — он соберёт exe из `source\Launcher.cs` и сразу откроет его. С аргументами работает так же: `build.bat --check`.
-
-### Пересборка S3SS `.asi`
-
-Нужны Visual Studio Build Tools 2022 (C++ toolset v143), Windows 10 SDK и `vcpkg`. Исходник S3SS лежит в `source\S3SS\` этого репозитория, dependencies ставит `vcpkg` через `x86-windows-static` (`imgui`, `detours`, `mimalloc`, `tomlplusplus`). Готовый `.asi` из upstream можно взять в релизах sims3fiend/Sims3SettingsSetter и положить в `resources\`. После замены бинарника пересобери лаунчер `build.bat` — другу по-прежнему уходит только exe.
-
-Сейчас в `resources\` лежит **пересобранный** `.asi` 1.6.3: в `patch_system.h` снят жёсткий запрет `Unknown` в `IsVersionSupported()`, поэтому патчи с проверенными сигнатурами пробуют примениться и на незнакомой версии. В `dllmain.cpp` изменён текст предупреждения в логе. Исходный `.asi` сохранён во временной папке как `Sims3SettingsSetter.asi.old`.
-
-### Запуск из IDE (F5)
-
-1. Установи **.NET SDK** (8 или новее) с https://dotnet.microsoft.com/download, если его ещё нет.
-2. Открой в VS Code **папку лаунчера целиком** (`File` → `Open Folder`), затем `source\TS3FixLauncher.csproj`.
-3. Нажми F5 — проект собирается **без интернета**: вместо NuGet-пакета он использует локальные сборки `C:\Windows\Microsoft.NET\Framework\v4.0.30319` через `FrameworkPathOverride`. Проверено: `dotnet build` проходит и `--check` в получившемся exe работает.
-4. С аргументами можно из терминала: `dotnet run --project source\TS3FixLauncher.csproj -- --check`.
-
-Сборка из IDE идёт в `source\bin\Debug\net48\` — это отдельный exe для отладки, он не перезаписывает рабочий `TS3FixLauncher.exe` в корне. В нём свои `TS3FixLauncher.ini` и `Backups` рядом.
-
-### Про ошибки VS Code
-
-`No .NET SDKs were found` / `Error while calling hostfxr function hostfxr_resolve_sdk2` / `Debugging C# files without a project is only supported for .NET 10+` — всё это до установки SDK. На сам рабочий exe не влияет: `csc.exe` из `C:\Windows\Microsoft.NET\Framework\v4.0.30319` работает без SDK.
-
-## Что происходит при нажатии «Играть»
-
-1. **Поиск и диагностика.** Ищется корень игры и папка пользователя, версия берётся из `skuversion.txt`/`code_version.txt`, а таймстемп `TS3W.exe` определяет издание. Если они расходятся (например, ноут: `024017` в файле и `репак 024002` в `.exe`), лаунчер всё равно пишет оба значения в лог и отчёт. DLC ищутся по папкам `EP\d+|SP\d+` в корне игры; для вложенных Complete Collection может показываться `(не найдено)` — на патчи это не влияет. Кроме того, проверяются реестр и папки `Games\*The Sims 3*`.
-2. **Бэкап.** В `Backups\<дата_время>` копируются `saves`, `Options.ini`, `xcpt*.txt`, `S3SS_LOG.txt`. Перед изменением копируются также `S3SS.toml`, `GraphicsCards.sgr`, `resource.cfg`, заменяемый `.world` и `.exe` (до LAA). Хранятся последние 5 копий.
-3. **Установка бинарников.** В `Game\Bin` кладутся `.asi`, загрузчик и (по галочке) DXVK.
-4. **Large Address Aware.** В PE-заголовок `TS3.exe` / `TS3W.exe` ставится бит 4 ГБ (оригинал сохраняется в бэкапе).
-5. **`S3SS.toml`.** Перезаписывается каждый запуск:
-   - ядро: `RefPackDecompressor`, `Mimalloc`, `OversizedThreadStackFix`, `CPUOptimization`, `CreateFileRandomAccess`, `TimerOptimization`, `StartupWarningDialogFix`, `ExpandedCrashLogs`, `StoreFeaturedItemsDisablePatch`, `LotStreamingOptimizations`, `GCFinalizeThrottle`, `GCTryToCollect`;
-   - качество (галочка «детали и свет»): `AnimationBlendPatch`, `BradyBunchBegone`, `GCStopWorld`, `LightingQualityPatch`, `SplitLevelLightingFix`, `UncompressedLotTexturesPatch`, `UncompressedSimTexturesPatch`;
-   - `SmoothPatchPrecise`: `frameRateLimit = 120` при «Плавном мире» (иначе 60 или `0` при «снять лимит FPS»), `tickRateLimit = 960` при «ровнее на 2× скорости», иначе 480; `frameRateLimitInactive = -1`, лимит для неактивного окна снят;
-   - `LotStreamingOptimizations` при «Плавном мире»: `objectsPerLot = 16`, `delayMs = 4`, `cameraSpeedThreshold = 10`, плюс `AdaptiveWait = true`;
-   - `ResolutionSpoofer` — только при «больше пикселей (4K)»;
-   - выключены намеренно: `MirrorSettings`, `SmoothPatchClassic`, `WorldCacheSizePatch`;
-   - QoL: монитор памяти (порог 3,5 ГБ), безрамочный режим, шрифт 1.0; при DXVK оверлей S3SS отключается.
-6. **`Options.ini`.** Отключаются телеметрия, магазин, сетевые уведомления; вместо устаревшего `maxactivelots = 1` пишутся `highdetaillots = 1` и `enableobjecthiding = 1` (старый ключ удаляется из существующего файла); `simwhileminimized = 0`, `generalreflections = 0`; пишется родное разрешение монитора (переопределяется строкой `Resolution=1920x1080` в ini лаунчера); при `без рамки` — `fullscreen = 0`; при «экономная графика» — низкие текстуры, свет, эффекты, ландшафт.
-7. **Видеокарта.** Если карта не распознана игрой, в `GraphicsCards.sgr` добавляется строка-алиас: NVIDIA → `GeForce GTX 580`, AMD → `Radeon HD 7970`, Intel → `Mobile SandyBridge GT2`. Оригинал файла копируется в бэкап.
-8. **Smooth Patch package.** `ld_SmoothPatch.package` кладётся в `Mods\Packages` **всегда** (в том числе вместе с S3SS — так рекомендует автор S3SS); при отсутствии создаётся `Mods\resource.cfg` с `packedfile Packages/*.package`. Ускоряет CAS, одежду и строительство. Из `resources\NRaas\` дополнительно ставятся `.package` из архивов Overwatch/ErrorTrap, если ты их туда положил.
-9. **Исправленный мир (по желанию).** Пропатченный `Sunset Valley.world` и/или `IslaParadiso.world` (например, от ellacharmed) кладётся в `resources\Worlds\` рядом с exe. Лаунчер заменит стандартный файл в `GameData\Shared\NonPackaged\Worlds` или `EP10\GameData\Shared\NonPackaged\Worlds`, а оригинал сохранит в `Backups`. Проверка идёт по SHA-256: повторная установка того же файла ничего не меняет. Управляет этим переключатель «Плавный мир»: выключишь — стоковый файл вернётся из бэкапа. Без файлов в `resources\Worlds` ничего не происходит.
-10. **Кэши.** Удаляются **только если появился новый `xcpt*.txt`** (после вылета), с копиями в бэкап. Отметка — `TS3Fix_last_clean.txt` в папке пользователя, хранит полное время последней чистки, поэтому один и тот же вылет не вызывает чистку при каждом запуске. Плановой чистки нет: кэш ускоряет загрузку, пока моды не меняются.
-11. **Отчёт.** В папке пользователя перезаписывается `TS3Fix_что_сделано.txt`.
-12. **Запуск.** Если игра из Steam — `steam.exe -applaunch 47890`, иначе напрямую `TS3W.exe` / `TS3.exe` с рабочей папкой `Game\Bin` (без оболочки Windows). Если процесс выходит в первые 2 секунды, в лог пишется его код и подсказка снять галочку `DXVK`.
-
-## Поддерживаемые версии
-
-| Издание | Таймстемп |
-|---|---|
-| Steam 1.67.2.024037 | `0x52DEC247` |
-| Репак 1.67.2.024002 | `0x52D872DA` |
-| EA App 1.69.47.024017 | `0x6707155C` |
-
-Если `skuversion.txt` говорит `1.67.2.024017`, а `.exe` по таймстемпу определяется как `репак 024002` (такое бывает на Complete Collection), конфиг пишется под 024002 — часть адресных патчей может не встать. Лаунчер теперь сам считает реальное число вставших патчей по `S3SS_LOG.txt` и выводит его в лог. При систематических `Failed` включи `SafeMode=1`: S3SS отключится, но `ld_SmoothPatch.package`, DXVK, LAA и бэкапы продолжат работать.
-
-EA App 1.69.43 (`0x568D4BAC`) и неизвестные `.exe` переводятся в **режим патчей по сигнатурам**: включаются только 16 патчей, у которых в исходнике есть проверенный `.pattern` с валидацией байтов. Адресные патчи (`Mimalloc`, `CPUOptimization`, `LightingQualityPatch`, `TimerOptimization`, `AdaptiveWait`, `ResolutionSpoofer`, `SmoothPatchClassic`) остаются выключенными. DXVK, LAA, без рамки, бэкапы и `ld_SmoothPatch.package` работают как обычно. Изменённые/пиратские `.exe` не поддерживаются.
+Версия берётся из `skuversion.txt` → `code_version.txt` → таймстемпа `TS3W.exe`. Поддерживаются Steam 1.67.2.024037, репак 1.67.2.024002, EA App 1.69.47.024017.
 
 ## Галочки
 
-- `DXVK (Vulkan)` — слой, который переводит вызовы DirectX 9 игры в Vulkan. Это не мод и не изменение игры: просто другой «мост» к видеокарте. Часто даёт меньше просадок и более ровный фреймтайм на современных картах; требует поддержки Vulkan. Если игра не стартует или появляются артефакты — сними галочку.
-- `Без рамки` — игра на весь экран без рамки.
-- `Бэкап сейвов` — копировать сейвы и меняемые файлы, хранится 5 последних копий.
-- `Плавный мир` — главный переключатель против рваного мира: фиксирует 120 кадров и 480 тиков (ровный фреймтайм на 240 Гц), включает `AdaptiveWait`, ускоряет сборку объектов лота (16 за 4 мс), снимает лимит 30 FPS для неактивного окна и подменяет стоковые `Sunset Valley.world` / `IslaParadiso.world` исправленными файлами из `resources\Worlds`, если они там лежат. Оригиналы сохраняются в `Backups` и возвращаются при выключении. Перебивает только «Снять лимит FPS». Включён по умолчанию.
-- `Снять лимит FPS` — убрать лимит кадров (0 = без ограничения). При включённом «Плавном мире» не действует. Убирать лимит на мониторе 240 Гц не рекомендуется: кадры идут с неравным интервалом и мир выглядит рваным.
-- `Детали и свет` — **качество, а не размер**: несжатые текстуры, свет, тени, плавные анимации. Разрешение экрана не меняется; чуть тяжелее.
-- `Больше пикселей (4K)` — **размер, а не детали**: добавляет 1440p/4K/5K/6K. Картинка резче, но нагрузка больше. Для реального 4K задай `Resolution=3840x2160` в `TS3FixLauncher.ini`; **без Tiny UI Fix интерфейс станет мелким**.
-- `Экономная графика` — минимум текстур, света, эффектов и ландшафта; перебивает «Детали и свет».
-- `Ровнее на 2× скорости` — **не 2K и не разрешение**: игра обновляет мир 960 раз в секунду вместо 480, поэтому реже фризит при ускорении времени ×2. Работает и вместе с «Плавным миром»: 960 тиков ровно делятся на 120 кадров.
-- `Крупный интерфейс` — встроенный Tiny UI Fix 1.5.3: при первом запуске лаунчер сам создаст `Mods\TinyUIFix\tiny-ui-fix.package` под твою версию игры и активные моды. Масштаб задаётся строкой `UIScale=1.25` в `TS3FixLauncher.ini` (от 1 до 3); при `UIScale=1` галочка фактически выключена. Пакет пересоздаётся, только если изменились игра, масштаб или моды. При выключенной галочке пакет удаляется.
+- **Плавный мир** (вкл) — 480 тиков, `AdaptiveWait`, карта без блокировки, быстрая догрузка лотов, лимит 120 FPS, исправленные `.world` из `resources\Worlds`, `highdetaillots` из ini.
+- **Снять лимит FPS** — приоритетнее «Плавного мира»: `frameRateLimit = 0`. Иначе 120 при «Плавном мире», 60 без него; неактивное окно без лимита.
+- **Детали и свет** — патчи качества (свет, тени, анимации, текстуры симов). Разрешение не трогает.
+- **Больше разрешение** — только добавляет разрешения в настройки графики (1440p/4K/5K/6K); для 4K задай `Resolution=3840x2160` в ini и включи Tiny UI.
+- **Экономная графика** — минимум текстур, света, эффектов, ландшафта; перебивает «Детали и свет».
+- **Крупный интерфейс** — Tiny UI Fix 1.5.3, масштаб `UIScale=1.25` (1–3) в ini.
+- **DXVK** — DX9 → Vulkan;
 
-Галочки «запустить игру» больше нет: кнопка **«Играть»** всегда применяет настройки и запускает игру.
+Скрытые настройки в `TS3FixLauncher.ini`: `LotVisibility / LotStreamingSettings / ObjectsPerLot / LotLoadDelayMs / HighDetailLots = 1 / 1 / 8 / 8 / 6`. Диапазоны: 1–64, 0–500 мс, 1–8.
 
-## Командная строка
+## Что делается при «Играть»
 
-- `TS3FixLauncher.exe --check` → `tests\TS3Fix_check.txt`: пути, версия, DLC, наличие файлов.
-- `TS3FixLauncher.exe --selftest` → `tests\TS3Fix_selftest.txt`: проверка применения на временных папках, синтаксиса обоих TOML, удаления старых файлов в SafeMode, однократной чистки кэша, ключей `highdetaillots`/`enableobjecthiding`, того что `ld_SmoothPatch.package` ставится вместе с `SmoothPatchPrecise`, а 960 тиков работают и при «Плавном мире». Дополнительно `python tools\python\tomlcheck.py` проверяет оба TOML настоящим парсером.
+- Бэкап в `Backups\<дата>` (сейвы, `Options.ini`, логи вылетов, меняемые файлы); хранятся 5 последних.
+- В `Game\Bin`: S3SS `.asi`, ASI-загрузчик, DXVK; на `TS3.exe`/`TS3W.exe` ставится LAA (4 ГБ).
+- `S3SS.toml`: 12 патчей ядра, патчи качества, `SmoothPatchPrecise` , `LotStreamingOptimizations` (`mapViewBlocker=false`, `visibilityOverride`, `streamingSettings`, `objectsPerLot`, `delayMs`, `cameraSpeedThreshold=5.0`), `ResolutionSpoofer` только с «Больше разрешение». Выключены `MirrorSettings`, `SmoothPatchClassic`, `WorldCacheSizePatch`, `UncompressedLotTexturesPatch`.
+- `Options.ini`: телеметрия/магазин/сеть выключены; `highdetaillots` из ini и `enableobjecthiding=1` вместо `maxactivelots`; разрешение и частота монитора из `EnumDisplaySettings`; без рамки → `fullscreen=0`. `GraphicsCards.sgr` не трогается. С DXVK `lastdevice=0;10de;1080;65535`, без DXVK ключ удаляется.
+- `ld_SmoothPatch.package` ставится всегда (CAS, Create-A-Style, стройка); из `resources\NRaas` ставятся `.package` из архивов Overwatch/ErrorTrap, если они там есть.
+- Патченные `.world` из `resources\Worlds` (Sunset Valley; Isla Paradiso только с EP10): оригинал в бэкап, возврат по истории бэкапов при выключении галочки.
+- Кэши чистятся только после нового `xcpt*.txt`; в лог попадает реальный результат из `S3SS_LOG.txt`.
 
-Оба режима ничего не меняют в реальной игре.
+Внутри exe как ресурсы: `Sims3SettingsSetter.asi` 1.6.3, `wininet.dll` (Ultimate ASI Loader), `d3d9.dll` (DXVK 3.1.1), `ld_SmoothPatch.package`. Копии — в `resources\`.
 
-## Чего в exe нет
+## Если падает
 
-- NRaas Overwatch / ErrorTrap (официальный источник отдаёт 403; можно добавить, если прислать `.package`).
-- `WorldCacheSizePatch`, `MirrorSettings`, `AdaptiveWait` — сознательно выключены.
-- Любой поддержки пиратских/изменённых `.exe`.
-- Записи в AppData — лаунчер работает только рядом с собой, в папке игры и в папке пользователя.
+В `TS3FixLauncher.ini`: `SafeMode=1..4` — последовательно отключает S3SS/ASI+TinyUI, DXVK, SmoothPatch+`.world`, LAA+`Options.ini`+кэши.
 
-## Источники
+## Сборка и проверки
 
-- github.com/sims3fiend/Sims3SettingsSetter
-- github.com/ThirteenAG/Ultimate-ASI-Loader
-- github.com/doitsujin/dxvk
-- modthesims.info/d/658759 (Smooth Patch .package)
-- github.com/just-harry/tiny-ui-fix-for-ts3 (BSL-1.0)
-- sourceforge.net/projects/s3pi (S3PI,	for генерации `.package`)
+- `build.bat /nolaunch` — собрать корневой exe из `source\*.cs` (`csc.exe` .NET Framework 4.0.30319, без интернета). `build.bat --check` — с аргументом.
+- F5 из VS Code: нужен .NET SDK 8+, сборка идёт без NuGet в `source\bin\Debug\net48\`.
+- `TS3FixLauncher.exe --check` → `tests\TS3Fix_check.txt`: пути, версия, DLC, файлы.
+- `TS3FixLauncher.exe --selftest` → `tests\TS3Fix_selftest.txt`: проверки TOML, FPS/тиков, LOD, `highdetaillots`, `lastdevice`, разрешения, `.world`, SafeMode и кэшей. 

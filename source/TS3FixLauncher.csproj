@@ -8,7 +8,17 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <EnableDefaultEmbeddedResourceItems>false</EnableDefaultEmbeddedResourceItems>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
-    <FrameworkPathOverride>C:\Windows\Microsoft.NET\Framework\v4.0.30319</FrameworkPathOverride>
+  </PropertyGroup>
+
+  <!-- Use the local .NET Framework reference assemblies when they are actually
+       present. Otherwise fall back to Microsoft.NETFramework.ReferenceAssemblies
+       from NuGet, which is what makes Linux/CI/ARM64 builds work. Never hardcode
+       a drive letter or a fixed Windows directory. -->
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">
+    <FrameworkPathOverride Condition="Exists('$(SystemRoot)\Microsoft.NET\Framework\v4.0.30319')">$(SystemRoot)\Microsoft.NET\Framework\v4.0.30319</FrameworkPathOverride>
+    <FrameworkPathOverride Condition="'$(FrameworkPathOverride)' == '' and Exists('$(SystemRoot)\Microsoft.NET\Framework64\v4.0.30319')">$(SystemRoot)\Microsoft.NET\Framework64\v4.0.30319</FrameworkPathOverride>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(FrameworkPathOverride)' != ''">
     <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
   </PropertyGroup>
 
@@ -20,7 +30,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Include="Launcher.cs" />
+    <!-- Any .cs file in source\ is compiled automatically, so both this project
+         and build.bat stay in sync when the launcher is split into more files. -->
+    <Compile Include="*.cs" />
     <EmbeddedResource Include="..\resources\Sims3SettingsSetter.asi" LogicalName="TS3Fix.Sims3SettingsSetter.asi" />
     <EmbeddedResource Include="..\resources\wininet.dll" LogicalName="TS3Fix.wininet.dll" />
     <EmbeddedResource Include="..\resources\d3d9.dll" LogicalName="TS3Fix.d3d9.dll" />
@@ -30,4 +42,11 @@
     <EmbeddedResource Include="..\info.png" LogicalName="TS3Fix.Info" />
     <EmbeddedResource Include="..\app.ico" LogicalName="TS3Fix.AppIcon" />
   </ItemGroup>
+
+  <!-- Rider/F5 builds into bin\Debug|Release\net48. Copy the authoritative ini
+       there too, so a stale config in an output folder cannot silently undo the
+       launcher settings (borderless, DXVK, resolution, UI scale). -->
+  <Target Name="CopyLauncherIni" AfterTargets="Build">
+    <Copy SourceFiles="..\TS3FixLauncher.ini" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>
